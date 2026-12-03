@@ -41,6 +41,7 @@ export interface ParsedDocumentData {
   urzad?: string; // Urząd wydający (np. "Wojewoda Mazowiecki")
   // Salary
   wynagrodzenie?: string;
+  wymiarCzasu?: string; // np. "pełny etat", "100 godzin miesięcznie"
   parsedSalary?: ParsedSalary;
   // Confidence flag — if true, dates may be unreliable and need manual verification
   lowConfidence?: boolean;
@@ -1483,10 +1484,10 @@ KRYTYCZNE ZASADY DLA DECYZJI POBYTOWYCH (dokumenty z naglowkiem urzedu/wojewody)
    - Inna karta pobytu → KARTA_POBYTU
    DLA POWIADOMIEN UA (PSZ-PPWPU, "powiadomienie o powierzeniu pracy"):
    - detectedType = POWIADOMIENIE_UA
-   - stanowisko = TYLKO z pola "stanowisko / rodzaj pracy" formularza powiadomienia, NIGDY z "przedmiotu umowy / dziela"
+   - stanowisko = z pola "zawod" lub "stanowisko / rodzaj pracy" lub "nazwa zawodu / kod zawodu" (np. "Pozostali tworcy i artysci gdzie indziej niesklasyfikowani"). NIGDY z pola "przedmiot umowy / dziela". Jesli pole zawodu puste → null.
    - firma = podmiot powierzajacy prace (z naglowka lub sekcji "dane podmiotu")
    - rodzajUmowy = "umowa o dzielo", "umowa zlecenie", "umowa o prace" z formularza
-   - wynagrodzenie = szukaj liczby z PLN/zl w polach: "wynagrodzenie brutto", "stawka godzinowa", "kwota za wykonanie dziela", "przewidywana kwota wynagrodzenia", "lacznie" — zwroc np. "3500 zl brutto" lub "25 zl/h". Jesli brak → null.
+   - wynagrodzenie = kwota + jednostka z formularza, np. "3500 zl brutto", "25 zl/h", "2000 zl za calosc dziela". Jesli brak → null.
    STANOWISKO NIGDY NIE JEST OPISEM CZYNNOSCI: jesli wartosc zaczyna sie od "Stworzenie", "Wykonanie", "Opracowanie", "Przyjmuje", "Realizacja", "Przygotowanie", "Prowadzenie" lub innego rzeczownika odczasownikowego — to jest PRZEDMIOT DZIELA, nie stanowisko. Zwroc null.
    STANOWISKO ZAWSZE W MIANOWNIKU: jesli decyzja uzywa odmiany (np. "na stanowisku specjalisty"), podaj forme podstawowa ("Specjalista"). Np. "kierowcy" → "Kierowca", "ksiegowej" → "Ksiegowa".
 9. obywatelstwo: TYLKO nazwa kraju (np. "Bialorus"), bez dodatkowych slow.
