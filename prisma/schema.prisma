@@ -454,6 +454,12 @@ model FdkForeigner {
   nrPaszportu     String?   @map("nr_paszportu")
   paszportWaznyOd DateTime? @map("paszport_wazny_od")
   paszportWaznyDo DateTime? @map("paszport_wazny_do")
+  /// Nr karty pobytu (blankiet, np. RR3962275) — osobne od nr paszportu
+  nrKartyPobytu      String?   @map("nr_karty_pobytu")
+  /// Nr dokumentu podróży (np. GK2013880) — dla uchodźców / osób bez paszportu
+  nrDokumentuPodrozy String?   @map("nr_dokumentu_podrozy")
+  /// Data ważności dokumentu podróży
+  dokumentPodrozyDo  DateTime? @map("dokument_podrozy_do")
   adresPl         String?   @map("adres_pl") @db.Text
   telefon         String?
   email           String?
@@ -551,6 +557,7 @@ model FdkEmploymentBase {
 
   // Wynagrodzenie (wspólne dla zezwolenia/oświadczenia/blue card)
   wynagrodzenie      String?
+  wymiarCzasu        String?   @map("wymiar_czasu") /// np. "pełny etat", "100 godz. miesięcznie"
 
   // Daty zgłoszeniowe (kalendarz)
   dataZgloszeniaUmowy    DateTime? @map("data_zgloszenia_umowy")

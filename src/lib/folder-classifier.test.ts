@@ -21,12 +21,12 @@ describe("classifyToFolder", () => {
     expect(classifyToFolder("KARTA_POBYTU", false, "scan.jpg")).toBe("wazne");
   });
 
-  it("classifies OD_REZYDENT_UE as wazne", () => {
-    expect(classifyToFolder("OD_REZYDENT_UE", false, "doc.pdf")).toBe("wazne");
+  it("classifies OD_REZYDENT_UE as trc (legacy employment type, not final doc)", () => {
+    expect(classifyToFolder("OD_REZYDENT_UE", false, "doc.pdf")).toBe("trc");
   });
 
-  it("classifies ODWOLANIE as wazne", () => {
-    expect(classifyToFolder("ODWOLANIE", false, "appeal.pdf")).toBe("wazne");
+  it("classifies ODWOLANIE as trc (procedural)", () => {
+    expect(classifyToFolder("ODWOLANIE", false, "appeal.pdf")).toBe("trc");
   });
 
   it("classifies WIZA as wazne", () => {
@@ -40,8 +40,8 @@ describe("classifyToFolder", () => {
     expect(classifyToFolder(null, false, "paszport_scan.jpg")).toBe("wazne");
   });
 
-  it("classifies diploma by filename as wazne", () => {
-    expect(classifyToFolder(null, false, "dyplom_inżyniera.pdf")).toBe("wazne");
+  it("classifies diploma by filename as trc (procedural attachment)", () => {
+    expect(classifyToFolder(null, false, "dyplom_inżyniera.pdf")).toBe("trc");
   });
 
   it("classifies decision by filename as wazne", () => {
@@ -56,16 +56,16 @@ describe("classifyToFolder", () => {
     expect(classifyToFolder(null, false, "zezwolenie_na_prace_2025.pdf")).toBe("wazne");
   });
 
-  it("classifies EU long-term resident by filename as wazne", () => {
-    expect(classifyToFolder(null, false, "rezydent_dlugoterminowy.pdf")).toBe("wazne");
+  it("classifies EU long-term resident by filename as inne (no detectedType)", () => {
+    expect(classifyToFolder(null, false, "rezydent_dlugoterminowy.pdf")).toBe("inne_dokumenty");
   });
 
   it("classifies visa by filename as wazne", () => {
     expect(classifyToFolder(null, false, "wiza_schengen.pdf")).toBe("wazne");
   });
 
-  it("classifies appeal (odwołanie) by filename as wazne", () => {
-    expect(classifyToFolder(null, false, "Odwołanie_MG_Pranchuk.pdf")).toBe("wazne");
+  it("classifies appeal (odwołanie) by filename as trc (procedural)", () => {
+    expect(classifyToFolder(null, false, "Odwołanie_MG_Pranchuk.pdf")).toBe("trc");
   });
 
   it("classifies WP_2024 by filename as wazne", () => {

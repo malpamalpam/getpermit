@@ -169,14 +169,14 @@ export function classifyDocument(fullText: string, filenameHint?: string): Docum
     if (/odmówi[ćc].*status.*uchod[źz]c/i.test(s) && /udzi[eę]li[ćc].*ochrony\s+uzupe[łl]niaj/i.test(s)) {
       return buildResult({
         residence: "OCHRONA_UZUPELNIAJACA",
-        employment: "OCHRONA_UZUPELNIAJACA",
+        employment: "OD_OCHRONA_UZUP",
         indefinite: true,
         date_source: "issue_date",
       }, "Ochrona uzupełniająca (odmowa uchodźcy + ochrona) — bezterminowo", "POSITIVE", isWielkopolski);
     }
     return buildResult({
       residence: "STATUS_UCHODZCY",
-      employment: "STATUS_UCHODZCY",
+      employment: "OD_UCHODZCA",
       indefinite: true,
       date_source: "issue_date",
     }, "Status uchodźcy — bezterminowo", "POSITIVE", isWielkopolski);
@@ -186,7 +186,7 @@ export function classifyDocument(fullText: string, filenameHint?: string): Docum
   if (/ochrony?\s+uzupe[łl]niaj/i.test(s) && /art\.?\s*(?:15|19)/i.test(s)) {
     return buildResult({
       residence: "OCHRONA_UZUPELNIAJACA",
-      employment: "OCHRONA_UZUPELNIAJACA",
+      employment: "OD_OCHRONA_UZUP",
       indefinite: true,
       date_source: "issue_date",
     }, "Ochrona uzupełniająca — bezterminowo", "POSITIVE", isWielkopolski);
@@ -310,7 +310,7 @@ export function classifyDocument(fullText: string, filenameHint?: string): Docum
   if (/pobyt(?:u)?\s+sta[łl]e(?:go)?|na\s+osiedlenie\s+si[ęe]/i.test(lower)) {
     return buildResult({
       residence: "POBYT_STALY",
-      employment: "POBYT_STALY",
+      employment: "OD_POBYT_STALY",
       indefinite: true,
       date_source: "issue_date",
     }, "Pobyt stały (keywords)", "POSITIVE", isWielkopolski, "195");
@@ -318,7 +318,7 @@ export function classifyDocument(fullText: string, filenameHint?: string): Docum
   if (/rezydent\w*\s+d[łl]ugoterminow/i.test(lower)) {
     return buildResult({
       residence: "REZYDENT_UE",
-      employment: "REZYDENT_UE",
+      employment: "OD_REZYDENT_UE",
       indefinite: true,
       date_source: "issue_date",
     }, "Rezydent UE (keywords)", "POSITIVE", isWielkopolski, "211");

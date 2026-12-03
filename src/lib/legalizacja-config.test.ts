@@ -68,7 +68,7 @@ describe("legalizacja-config", () => {
     it("resolves art.186.1.9 (humanitarne)", () => {
       const result = resolveArticleMapping("186.1.9", "humanitarne");
       expect(result?.residence).toBe("TRC_HUMANITARNE");
-      expect(result?.employment).toBe("TRC_HUMANITARNE");
+      expect(result?.employment).toBe("OD_HUMANITARNE");
     });
 
     it("falls back to base article when specific not found", () => {

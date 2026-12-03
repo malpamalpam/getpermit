@@ -99,11 +99,16 @@ export function resolveArticleMapping(
   articleKey: string,
   sentencja: string
 ): ArticleMapping | null {
-  // Try exact match first, then base article
+  // Try exact match first, then progressively shorter keys
+  // e.g. "159.1.1.h" → "159.1.1" → "159.1" → "159"
   let mapping = CONFIG.article_map[articleKey];
   if (!mapping) {
-    const baseArticle = articleKey.split(".")[0];
-    mapping = CONFIG.article_map[baseArticle];
+    const parts = articleKey.split(".");
+    for (let len = parts.length - 1; len >= 1; len--) {
+      const shorter = parts.slice(0, len).join(".");
+      mapping = CONFIG.article_map[shorter];
+      if (mapping) break;
+    }
   }
   if (!mapping) return null;
 
@@ -128,6 +133,65 @@ export function resolveArticleMapping(
  */
 export function isIndefiniteType(typ: string): boolean {
   return CONFIG.indefinite_types.includes(typ);
+}
+
+/**
+ * Swobodny dostęp (OD_*) employment types — firma and wynagrodzenie should be empty.
+ */
+export const SWOBODNY_DOSTEP_TYPES = new Set([
+  "OD_POBYT_STALY", "OD_REZYDENT_UE", "OD_UCHODZCA", "OD_OCHRONA_UZUP",
+  "OD_UE", "OD_UK_WYSTAPIENIE", "OD_WIZA_HUMAN", "OD_MALZONEK_PL",
+  "OD_CZLONEK_RODZINY", "OD_HUMANITARNE", "OD_BLUE_CARD", "OD_ABSOLWENT",
+]);
+
+/**
+ * Check if employment type is swobodny dostęp (no firma/wynagrodzenie).
+ */
+export function isSwobodnyDostep(typ: string): boolean {
+  return SWOBODNY_DOSTEP_TYPES.has(typ);
+}
+
+/**
+ * Filename patterns that NEVER create bases regardless of detectedType.
+ * Documents: wniosek, załącznik nr 1, korekty, wezwanie, pismo, prośby, UPO, umowy itp.
+ */
+export const NO_BASIS_FILENAME_PATTERNS: RegExp[] = [
+  /za[łl][aą]cznik\s*nr\s*[12]/i,
+  /\bZal[12](?:[_\s.]|$)/i,
+  /korekta/i,
+  /wniosek/i,
+  /wezwani[ea]/i,
+  /pismo/i,
+  /pro[sś]b[ay].*przyspieszeni/i,
+  /pro[sś]b[ay].*p[oó][zź]niejsz/i,
+  /pro[sś]b[ay].*uchyleni/i,
+  /upo(?:[\s_.]|$)/i,
+  /potwierdzenie.*(?:nadani|wys[łl]an|z[łl]o[żz]en|dor[eę]czen)/i,
+  /umowa.*(?:najm|zleceni|dzie[łl]|prac|wsp[oó][łl]prac)/i,
+  /anex|aneks/i,
+  /rachunek|rachunki/i,
+  /informacja.*starost/i,
+  /pe[łl]nomocnictwo/i,
+  /op[łl]ata|fee/i,
+  /ankiet[ay]/i,
+  /rodo/i,
+  /odpowied[źz].*wezwani/i,
+  /o[sś]wiadczeni[ea].*(?:utrzymani|niekaraln|pobyt.*3.*lat)/i,
+  /(?:podj[eę]ci[ea]|niepodj[eę]ci[ea]|zako[nń]czeni[ea]).*pracy/i,
+  /zg[łl]oszeni[ea].*umowy/i,
+  /dyplom/i,
+  /t[łl]umaczeni[ea]/i,
+  /za[sś]wiadczeni[ea](?!.*uczelni)/i,
+  /status[\s_-]*mos/i,
+  /pismo[\s_]*przewodnie/i,
+  /(?:PPSA|BPOP|BPWP)[\s_-]/i,
+];
+
+/**
+ * Check if filename indicates a document that never creates a basis.
+ */
+export function isNoBasisFilename(filename: string): boolean {
+  return NO_BASIS_FILENAME_PATTERNS.some((p) => p.test(filename));
 }
 
 /**
@@ -189,14 +253,15 @@ export function extractArticle(text: string): string | null {
   const candidates: string[] = [];
 
   while ((match = artRegex.exec(text)) !== null) {
-    const [, artNum, ust, pkt] = match;
+    const [, artNum, ust, pkt, lit] = match;
     // Skip KPA articles
     if (CONFIG.kpa_articles.includes(artNum)) continue;
 
-    // Build key: "114", "114.1", "186.1.9"
+    // Build key: "114", "114.1", "186.1.9", "159.1.1.h"
     let key = artNum;
     if (ust) key += `.${ust}`;
     if (pkt) key += `.${pkt}`;
+    if (lit) key += `.${lit}`;
     candidates.push(key);
   }
 
@@ -241,9 +306,9 @@ export function mapDetectedTypeToBaseTypes(
     // TRC variants — dual base (residence + employment)
     TRC_FDK:           { r: "TRC_FDK", e: "TRC_FDK" },
     TRC_BLUE_CARD:     { r: "TRC_BLUE_CARD", e: "TRC_BLUE_CARD" },
-    TRC_HUMANITARNE:   { r: "TRC_HUMANITARNE", e: "TRC_HUMANITARNE" },
-    TRC_POBYT_Z_CUDZ:  { r: "TRC_POBYT_Z_CUDZ", e: "TRC_POBYT_Z_CUDZ" },
-    TRC_MALZONEK_PL:   { r: "TRC_MALZONEK_PL", e: "TRC_MALZONEK_PL" },
+    TRC_HUMANITARNE:   { r: "TRC_HUMANITARNE", e: "OD_HUMANITARNE" },
+    TRC_POBYT_Z_CUDZ:  { r: "TRC_POBYT_Z_CUDZ", e: "OD_CZLONEK_RODZINY" }, // swobodny dostęp — bez firmy/wynagrodzenia
+    TRC_MALZONEK_PL:   { r: "TRC_MALZONEK_PL", e: "OD_MALZONEK_PL" },       // swobodny dostęp — bez firmy/wynagrodzenia
     TRC_STUDIA:        { r: "TRC_STUDIA", e: "TRC_STUDIA" },
     TRC_ABSOLWENT:     { r: "TRC_ABSOLWENT", e: "TRC_ABSOLWENT" },
     TRC_DZIALALNOSC:   { r: "TRC_DZIALALNOSC", e: "TRC_DZIALALNOSC" },
@@ -254,20 +319,20 @@ export function mapDetectedTypeToBaseTypes(
     KARTA_POBYTU:      { r: "KARTA_POBYTU", e: null }, // karta alone = no employment
     BLUE_CARD:         { r: "TRC_BLUE_CARD", e: "TRC_BLUE_CARD" },
 
-    // Indefinite types
-    OD_POBYT_STALY:    { r: "POBYT_STALY", e: "POBYT_STALY", indef: true },
-    OD_REZYDENT_UE:    { r: "REZYDENT_UE", e: "REZYDENT_UE", indef: true },
-    OD_UCHODZCA:       { r: "STATUS_UCHODZCY", e: "STATUS_UCHODZCY", indef: true },
-    OD_OCHRONA_UZUP:   { r: "OCHRONA_UZUPELNIAJACA", e: "OCHRONA_UZUPELNIAJACA", indef: true },
+    // Indefinite types — swobodny dostęp do rynku pracy (OD_*)
+    OD_POBYT_STALY:    { r: "POBYT_STALY", e: "OD_POBYT_STALY", indef: true },
+    OD_REZYDENT_UE:    { r: "REZYDENT_UE", e: "OD_REZYDENT_UE", indef: true },
+    OD_UCHODZCA:       { r: "STATUS_UCHODZCY", e: "OD_UCHODZCA", indef: true },
+    OD_OCHRONA_UZUP:   { r: "OCHRONA_UZUPELNIAJACA", e: "OD_OCHRONA_UZUP", indef: true },
     OD_UE:             { r: "OBYWATEL_UE", e: "OBYWATEL_UE", indef: true },
     OD_UK_WYSTAPIENIE: { r: "UMOWA_WYSTAPIENIA", e: "UMOWA_WYSTAPIENIA" },
     OD_WIZA_HUMAN:     { r: "WIZA", e: "WIZA_HUMANITARNA" },
 
-    // New v2 types (pass-through)
-    POBYT_STALY:       { r: "POBYT_STALY", e: "POBYT_STALY", indef: true },
-    REZYDENT_UE:       { r: "REZYDENT_UE", e: "REZYDENT_UE", indef: true },
-    STATUS_UCHODZCY:   { r: "STATUS_UCHODZCY", e: "STATUS_UCHODZCY", indef: true },
-    OCHRONA_UZUPELNIAJACA: { r: "OCHRONA_UZUPELNIAJACA", e: "OCHRONA_UZUPELNIAJACA", indef: true },
+    // New v2 types (pass-through) — swobodny dostęp (OD_*)
+    POBYT_STALY:       { r: "POBYT_STALY", e: "OD_POBYT_STALY", indef: true },
+    REZYDENT_UE:       { r: "REZYDENT_UE", e: "OD_REZYDENT_UE", indef: true },
+    STATUS_UCHODZCY:   { r: "STATUS_UCHODZCY", e: "OD_UCHODZCA", indef: true },
+    OCHRONA_UZUPELNIAJACA: { r: "OCHRONA_UZUPELNIAJACA", e: "OD_OCHRONA_UZUP", indef: true },
     ZGODA_HUMANITARNA: { r: "ZGODA_HUMANITARNA", e: "WIZA_HUMANITARNA" },
     OBYWATEL_UE:       { r: "OBYWATEL_UE", e: "OBYWATEL_UE", indef: true },
     UMOWA_WYSTAPIENIA: { r: "UMOWA_WYSTAPIENIA", e: "UMOWA_WYSTAPIENIA" },
@@ -372,15 +437,17 @@ export const CONFIG: LegalizacjaConfig = {
     "151": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null, flags: ["brak_typu_w_slowniku"] },
     "157a": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null, flags: ["brak_typu_w_slowniku"] },
     "157g": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null, flags: ["brak_typu_w_slowniku"] },
-    "158": { residence: "TRC_MALZONEK_PL", employment: "TRC_MALZONEK_PL", date_source: "sentencja" },
-    "158.1.1": { residence: "TRC_MALZONEK_PL", employment: "TRC_MALZONEK_PL", date_source: "sentencja" },
-    "158.2.1": { residence: "TRC_MALZONEK_PL", employment: "TRC_MALZONEK_PL", date_source: "sentencja" },
-    "158.2.2": { residence: "TRC_MALZONEK_PL", employment: "TRC_MALZONEK_PL", date_source: "sentencja" },
+    "158": { residence: "TRC_MALZONEK_PL", employment: "OD_MALZONEK_PL", date_source: "sentencja" },
+    "158.1.1": { residence: "TRC_MALZONEK_PL", employment: "OD_MALZONEK_PL", date_source: "sentencja" },
+    "158.2.1": { residence: "TRC_MALZONEK_PL", employment: "OD_MALZONEK_PL", date_source: "sentencja" },
+    "158.2.2": { residence: "TRC_MALZONEK_PL", employment: "OD_MALZONEK_PL", date_source: "sentencja" },
     "158.1.2": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null, flags: ["do_decyzji_zespolu"] },
     "158.2.3": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null, flags: ["do_decyzji_zespolu"] },
     "158a": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null, flags: ["do_decyzji_zespolu"] },
-    "159": { residence: "TRC_POBYT_Z_CUDZ", employment: "TRC_POBYT_Z_CUDZ", date_source: "sentencja" },
-    "159.1": { residence: "TRC_POBYT_Z_CUDZ", employment: "TRC_POBYT_Z_CUDZ", date_source: "sentencja" },
+    "159": { residence: "TRC_POBYT_Z_CUDZ", employment: "OD_CZLONEK_RODZINY", date_source: "sentencja" },
+    "159.1": { residence: "TRC_POBYT_Z_CUDZ", employment: "OD_CZLONEK_RODZINY", date_source: "sentencja" },
+    "159.1.1": { residence: "TRC_POBYT_Z_CUDZ", employment: "OD_CZLONEK_RODZINY", date_source: "sentencja" },
+    // 159.1.1.h = łączenie z rodziną cudzoziemca z Blue Card — same type, specific label handled in UI
     "170": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
     "171": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
     "172": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
@@ -404,7 +471,7 @@ export const CONFIG: LegalizacjaConfig = {
     "186.1.6": { residence: "TRC_ABSOLWENT", employment: "TRC_ABSOLWENT", date_source: "sentencja" },
     "186.1.7": { residence: "TRC_ABSOLWENT", employment: "TRC_ABSOLWENT", flags: ["do_potwierdzenia"], date_source: "sentencja" },
     "186.1.8": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
-    "186.1.9": { residence: "TRC_HUMANITARNE", employment: "TRC_HUMANITARNE", date_source: "sentencja" },
+    "186.1.9": { residence: "TRC_HUMANITARNE", employment: "OD_HUMANITARNE", date_source: "sentencja" },
     "187": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
     "187.1": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
     "187.2": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
@@ -414,17 +481,17 @@ export const CONFIG: LegalizacjaConfig = {
     "187.6": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
     "187.7": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
     "187.8": { residence: "TRC_INNE_OKOLICZNOSCI", employment: null },
-    "195": { residence: "POBYT_STALY", employment: "POBYT_STALY", indefinite: true, date_source: "issue_date" },
-    "195.1.1": { residence: "POBYT_STALY", employment: "POBYT_STALY", indefinite: true, date_source: "issue_date" },
-    "201": { residence: "POBYT_STALY", employment: "POBYT_STALY", indefinite: true, date_source: "issue_date" },
-    "211": { residence: "REZYDENT_UE", employment: "REZYDENT_UE", indefinite: true, date_source: "issue_date" },
-    "218": { residence: "REZYDENT_UE", employment: "REZYDENT_UE", indefinite: true, date_source: "issue_date" },
+    "195": { residence: "POBYT_STALY", employment: "OD_POBYT_STALY", indefinite: true, date_source: "issue_date" },
+    "195.1.1": { residence: "POBYT_STALY", employment: "OD_POBYT_STALY", indefinite: true, date_source: "issue_date" },
+    "201": { residence: "POBYT_STALY", employment: "OD_POBYT_STALY", indefinite: true, date_source: "issue_date" },
+    "211": { residence: "REZYDENT_UE", employment: "OD_REZYDENT_UE", indefinite: true, date_source: "issue_date" },
+    "218": { residence: "REZYDENT_UE", employment: "OD_REZYDENT_UE", indefinite: true, date_source: "issue_date" },
     "348": { residence: "ZGODA_HUMANITARNA", employment: "WIZA_HUMANITARNA", date_source: "sentencja" },
     "108": { residence: "POBYT_NA_PRZEDLUZENIU", employment: null, date_source: "issue_date" },
     "120": { residence: null, employment: null, is_change_decision: true },
-    "13": { residence: "STATUS_UCHODZCY", employment: "STATUS_UCHODZCY", indefinite: true, date_source: "issue_date" },
-    "15": { residence: "OCHRONA_UZUPELNIAJACA", employment: "OCHRONA_UZUPELNIAJACA", indefinite: true, date_source: "issue_date" },
-    "19": { residence: "OCHRONA_UZUPELNIAJACA", employment: "OCHRONA_UZUPELNIAJACA", indefinite: true, date_source: "issue_date" },
+    "13": { residence: "STATUS_UCHODZCY", employment: "OD_UCHODZCA", indefinite: true, date_source: "issue_date" },
+    "15": { residence: "OCHRONA_UZUPELNIAJACA", employment: "OD_OCHRONA_UZUP", indefinite: true, date_source: "issue_date" },
+    "19": { residence: "OCHRONA_UZUPELNIAJACA", employment: "OD_OCHRONA_UZUP", indefinite: true, date_source: "issue_date" },
   },
 
   kpa_articles: ["104", "105", "107", "155", "156"],
@@ -516,10 +583,10 @@ export const CONFIG: LegalizacjaConfig = {
       },
     },
     stempel_upo_nazwa: {
-      default: "reguly_mapowania",
+      default: "instrukcja_1_2",
       options: {
         reguly_mapowania: "Pobyt na przedłużeniu",
-        instrukcja_1_2: "W procedurze — stempel w paszporcie",
+        instrukcja_1_2: "W procedurze",
       },
     },
     pesel_ukr: {

@@ -72,6 +72,7 @@ const SKIP_FILE_PATTERNS = [
   /^\.dropbox/i,
   /^Thumbs\.db$/i,
   /^\._/,
+  /draft/i,  // szkice — nie wgrywaj
 ];
 
 /** Rozszerzenia importowalne */
@@ -173,10 +174,28 @@ function parseFolderName(folderName) {
   };
 }
 
-/** Token-based name match (same as fdk-queries.ts namesMatch) */
+/** Cyrillic → Latin transliteration */
+const CYR_MAP = {"а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"yo","ж":"zh","з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"kh","ц":"ts","ч":"ch","ш":"sh","щ":"shch","ъ":"","ы":"y","ь":"","э":"e","ю":"yu","я":"ya"};
+function transliterateCyr(str) {
+  return str.split("").map(c => { const l = c.toLowerCase(); return CYR_MAP[l] !== undefined ? CYR_MAP[l] : c; }).join("");
+}
+
+/** Junk name patterns — not a real person name */
+const JUNK_NAME_RE = [
+  /nazwisk\w*\s+nadawc/i, /imi[eę]\s+i?\s*nazwisk/i, /podpis\s+osoby/i,
+  /pe[lł]nomocnik/i, /cudzoziemiec/i, /^republik/i, /federacj/i,
+  /^nr\s+/i, /organ\s+wydaj/i, /^PIO\b/i, /^I\s+Nazwisko/i,
+  /^Pl\s+Pl$/i, /\bMp$/i, /^Poland$/i, /\bPaszport$/i,
+  /\bNadawcy$/i, /^Numer\b/i, /^\d+$/,
+];
+
+/** Token-based name match with Cyrillic transliteration */
 function namesMatchTokens(a, b) {
-  const tokA = normalizeNameTokens(a);
-  const tokB = normalizeNameTokens(b);
+  // Transliterate Cyrillic before comparison
+  const translitA = /[\u0400-\u04FF]/.test(a) ? transliterateCyr(a) : a;
+  const translitB = /[\u0400-\u04FF]/.test(b) ? transliterateCyr(b) : b;
+  const tokA = normalizeNameTokens(translitA);
+  const tokB = normalizeNameTokens(translitB);
   if (tokA.length === 0 || tokB.length === 0) return true;
   let matchCount = 0;
   for (const ta of tokA) {
@@ -188,6 +207,11 @@ function namesMatchTokens(a, b) {
     }
   }
   return matchCount > 0;
+}
+
+/** Check if extracted name is a junk/form label, not a person */
+function isJunkExtractedName(name) {
+  return JUNK_NAME_RE.some(p => p.test(name));
 }
 
 // ==================== FILE WALKING ====================
@@ -339,28 +363,42 @@ async function ocrExtract(buffer, isImage, isPdf, filename, apiKey, typPliku) {
 
 ZADANIE: Wyciagnij dane i zwroc TYLKO JSON:
 
-{"detectedType":"...","imie":"...","nazwisko":"...","dataUrodzenia":"YYYY-MM-DD","obywatelstwo":"kraj","nrPaszportu":"...","dataOd":"YYYY-MM-DD","dataDo":"YYYY-MM-DD","stanowisko":"...","rodzajUmowy":"...","firma":"...","nrDecyzji":"...","nrOswiadczenia":"...","wynagrodzenie":"...","wymiarCzasu":"..."}
+{"detectedType":"...","imie":"...","nazwisko":"...","dataUrodzenia":"YYYY-MM-DD","obywatelstwo":"kraj","nrPaszportu":"...","nrKartyPobytu":"...","dataOd":"YYYY-MM-DD","dataDo":"YYYY-MM-DD","stanowisko":"...","rodzajUmowy":"...","firma":"...","nrDecyzji":"...","nrOswiadczenia":"...","wynagrodzenie":"...","wymiarCzasu":"...","artykul":"..."}
 
 ZASADY:
 1. Dokument: NAGLOWEK → SENTENCJA → UZASADNIENIE. Dane bierz WYŁĄCZNIE z SENTENCJI. NIGDY z UZASADNIENIA.
 2. DECYZJA II INSTANCJI (Szef UdSC, "uchylam i udzielam"):
    - nrDecyzji = sygnatura z NAGLOWKA tej decyzji, NIE numer uchylonej decyzji.
    - Dane TYLKO z części po "udzielam zezwolenia" w SENTENCJI.
-3. dataOd = data wydania z naglowka. dataDo = "do dnia" z sentencji.
+3. DATY: dataOd i dataDo bierz z "wazne od ... do ..." lub "na okres od ... do ..." z SENTENCJI.
+   Jesli brak "od", to dataOd = data wydania decyzji z naglowka. dataDo = "do dnia" z sentencji.
+   NIGDY nie bierz dat z wezwania ("decyzja zostanie podjeta do dnia..." to termin urzedu, nie okres waznosci).
 4. wynagrodzenie = TYLKO z sentencji.
-5. firma = PELNA nazwa z sentencji.
-6. nrDecyzji = sygnatura z naglowka.
-7. detectedType:
-   - "wysokie kwalifikacje"/art.127 → BLUE_CARD
-   - "udzielam zezwolenia na pobyt" → KARTA_POBYTU
-   - "zezwolenie na prace" → ZEZWOLENIE
-   - formularz PSZ-OPWP → OSWIADCZENIE
-   - "powiadomienie o powierzeniu pracy" → ZGLOSZENIE_UA
-   - "status uchodzcy" / "ochrona miedzynarodowa" → STATUS_UCHODZCY
-8. obywatelstwo: TYLKO kraj.
-9. stanowisko: z sentencji.
-10. OSWIADCZENIE: nrOswiadczenia = PZC/OP.G numer.
-11. Pola nieznalezione = null.`;
+5. wymiarCzasu = wymiar czasu pracy z sentencji (np. "pelny etat", "1/2 etatu", "100 godzin miesiecznie").
+6. firma = PELNA nazwa z sentencji.
+7. nrDecyzji = sygnatura z naglowka.
+8. artykul = numer artykulu ustawy z podstawy prawnej (np. "114", "127", "159 ust. 1 pkt 1 lit. h", "13").
+9. detectedType:
+   - art.127 / "niebieska karta" / "blue card" → TRC_BLUE_CARD
+   - art.114 / "udzielam zezwolenia na pobyt czasowy i prace" → TRC_FDK
+   - art.158 / "malzonek obywatela polskiego" → TRC_MALZONEK_PL
+   - art.159 / "polaczenie z rodzina" / "czlonek rodziny cudzoziemca" → TRC_POBYT_Z_CUDZ
+   - art.144 / "studia" → TRC_STUDIA
+   - art.195/201 / "pobyt staly" → POBYT_STALY
+   - art.211/218 / "rezydent dlugoterminowy" → REZYDENT_UE
+   - "status uchodzcy" / "nadaje sie status" → STATUS_UCHODZCY
+   - "ochrona uzupelniajaca" → OCHRONA_UZUPELNIAJACA
+   - "zezwolenie na prace" (typ A, BEZ "pobyt") → ZEZWOLENIE_A
+   - formularz PSZ-OPWP / "oswiadczenie podmiotu o powierzeniu" → OSWIADCZENIE
+   - "powiadomienie o powierzeniu pracy" / PSZ-PPWPU → POWIADOMIENIE_UA
+   - wiza → WIZA
+   - odmowa / umorzenie / cofniecie → ODMOWA
+   - wniosek / zalacznik nr 1 / wezwanie / pismo / UPO → null (nie tworzy podstawy)
+10. obywatelstwo: TYLKO kraj.
+11. stanowisko: z sentencji.
+12. OSWIADCZENIE: nrOswiadczenia = PZC/OP.G numer.
+13. nrPaszportu = TYLKO numer paszportu. Numery kart pobytu (RR..., RS...) wpisz w nrKartyPobytu.
+14. Pola nieznalezione = null.`;
 
   const mediaType = typPliku === "png" ? "image/png" : "image/jpeg";
 
@@ -389,9 +427,21 @@ ZASADY:
 
     const data = JSON.parse(jsonMatch[0]);
     const result = {};
-    const VALID_TYPES = ["OSWIADCZENIE", "ZEZWOLENIE", "ZEZWOLENIE_A", "KARTA_POBYTU", "BLUE_CARD", "ODWOLANIE", "ZGLOSZENIE_UA", "WIZA", "STATUS_UCHODZCY"];
+    const VALID_TYPES = [
+      "OSWIADCZENIE", "ZEZWOLENIE", "ZEZWOLENIE_A", "KARTA_POBYTU", "BLUE_CARD",
+      "ODWOLANIE", "ZGLOSZENIE_UA", "POWIADOMIENIE_UA", "WIZA", "STATUS_UCHODZCY",
+      "TRC_FDK", "TRC_BLUE_CARD", "TRC_MALZONEK_PL", "TRC_POBYT_Z_CUDZ",
+      "TRC_STUDIA", "TRC_ABSOLWENT", "TRC_DZIALALNOSC", "TRC_HUMANITARNE",
+      "POBYT_STALY", "REZYDENT_UE", "OCHRONA_UZUPELNIAJACA", "ODMOWA",
+    ];
+    // Legacy type mapping
+    const TYPE_REMAP = {
+      ZEZWOLENIE: "ZEZWOLENIE_A",
+      BLUE_CARD: "TRC_BLUE_CARD",
+      ZGLOSZENIE_UA: "POWIADOMIENIE_UA",
+    };
     if (data.detectedType && VALID_TYPES.includes(data.detectedType)) {
-      result.detectedType = data.detectedType === "ZEZWOLENIE" ? "ZEZWOLENIE_A" : data.detectedType;
+      result.detectedType = TYPE_REMAP[data.detectedType] || data.detectedType;
     }
     if (data.imie && typeof data.imie === "string") result.imie = data.imie.trim();
     if (data.nazwisko && typeof data.nazwisko === "string") result.nazwisko = data.nazwisko.trim();
@@ -409,6 +459,9 @@ ZASADY:
     if (data.nrDecyzji && typeof data.nrDecyzji === "string") result.nrDecyzji = data.nrDecyzji.trim();
     if (data.nrOswiadczenia && typeof data.nrOswiadczenia === "string") result.nrOswiadczenia = data.nrOswiadczenia.trim();
     if (data.wynagrodzenie && typeof data.wynagrodzenie === "string") result.wynagrodzenie = data.wynagrodzenie.trim();
+    if (data.wymiarCzasu && typeof data.wymiarCzasu === "string") result.wymiarCzasu = data.wymiarCzasu.trim();
+    if (data.nrKartyPobytu && typeof data.nrKartyPobytu === "string") result.nrKartyPobytu = data.nrKartyPobytu.trim();
+    if (data.artykul && typeof data.artykul === "string") result.artykul = data.artykul.trim();
 
     return Object.keys(result).length > 0 ? result : null;
   } catch (err) {
@@ -456,11 +509,10 @@ async function scrapeViaDb(attachmentId) {
   const foreigner = await db.fdkForeigner.findUnique({ where: { id: attachment.foreignerId } });
   if (!foreigner) return { ok: false, error: "Foreigner not found" };
 
-  // Name match check
+  // Name match check (with Cyrillic transliteration)
   const extractedFullName = `${parsed.imie ?? ""} ${parsed.nazwisko ?? ""}`.trim();
   const profileFullName = `${foreigner.imie ?? ""} ${foreigner.nazwisko ?? ""}`.trim();
-  const JUNK_NAME_RE = [/nazwisk\w*\s+nadawc/i, /imi[eę]\s+i?\s*nazwisk/i, /podpis\s+osoby/i, /pe[lł]nomocnik/i, /cudzoziemiec/i, /^republik/i, /federacj/i, /rosyjsk/i, /^nr\s+/i, /organ\s+wydaj/i];
-  const isJunkName = JUNK_NAME_RE.some((p) => p.test(extractedFullName));
+  const isJunkName = isJunkExtractedName(extractedFullName);
 
   if (extractedFullName.length > 2 && profileFullName.length > 2 && foreigner.nazwisko !== "Nowy" && !isJunkName) {
     if (!namesMatchTokens(extractedFullName, profileFullName)) {
@@ -519,14 +571,36 @@ async function scrapeViaDb(attachmentId) {
     return { ok: true, detectedType: parsed.detectedType || "?", partial: true };
   }
 
-  if (parsed.detectedType === "ODWOLANIE") {
+  if (parsed.detectedType === "ODWOLANIE" || parsed.detectedType === "ODMOWA") {
     await db.fdkChangeLog.create({
       data: {
         foreignerId: attachment.foreignerId, changedBy: CHANGED_BY, field: "scrape",
-        oldValue: null, newValue: `Rozpoznano odwołanie: ${attachment.nazwaPliku}. Podstawa NIE utworzona.`,
+        oldValue: null, newValue: `Rozpoznano ${parsed.detectedType === "ODMOWA" ? "odmowę" : "odwołanie"}: ${attachment.nazwaPliku}. Podstawa NIE utworzona.`,
       },
     });
-    return { ok: true, detectedType: "ODWOLANIE" };
+    return { ok: true, detectedType: parsed.detectedType };
+  }
+
+  // No-basis documents: check filename against patterns
+  const NO_BASIS_FN_PATTERNS = [
+    /za[łl][aą]cznik\s*nr\s*[12]/i, /korekta/i, /wniosek/i, /wezwani[ea]/i,
+    /pismo/i, /pro[sś]b[ay]/i, /upo(?:[\s_.]|$)/i, /umowa/i, /anex|aneks/i,
+    /informacja.*starost/i, /pe[łl]nomocnictwo/i, /op[łl]ata/i, /ankiet/i,
+    /rodo/i, /odpowied[źz]/i, /status[\s_-]*mos/i, /dyplom/i, /t[łl]umaczeni/i,
+    /rachunek/i, /za[sś]wiadczeni(?!.*uczelni)/i, /(?:PPSA|BPOP|BPWP)[\s_-]/i,
+    /(?:podj[eę]ci[ea]|niepodj[eę]ci[ea]|zako[nń]czeni[ea]).*pracy/i,
+  ];
+  const fnLower = attachment.nazwaPliku.toLowerCase();
+  const isNoBasisByFilename = NO_BASIS_FN_PATTERNS.some((p) => p.test(fnLower));
+  if (isNoBasisByFilename) {
+    await db.fdkChangeLog.create({
+      data: {
+        foreignerId: attachment.foreignerId, changedBy: CHANGED_BY, field: "scrape",
+        oldValue: null,
+        newValue: `Scrape ${attachment.nazwaPliku}: dokument proceduralny — podstawa NIE utworzona.`,
+      },
+    });
+    return { ok: true, detectedType: parsed.detectedType || "?", noBasis: true };
   }
 
   if (!parsed.detectedType) {
@@ -542,88 +616,190 @@ async function scrapeViaDb(attachmentId) {
 
   const docType = parsed.detectedType;
 
-  // WIZA
+  // WIZA — tworzy residence basis (pobyt), NIE employment basis
   if (docType === "WIZA" && parsed.dataDo) {
     const dataDo = new Date(parsed.dataDo);
     if (!foreigner.wizaDo || dataDo > foreigner.wizaDo) {
       await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: { wizaDo: dataDo } });
     }
+    // Create residence basis for WIZA
+    const existingResidence = await db.fdkResidenceBasis.findFirst({
+      where: { foreignerId: attachment.foreignerId, typ: "WIZA", sourceAttachmentId: attachment.id },
+    }) || (parsed.nrDecyzji ? await db.fdkResidenceBasis.findFirst({
+      where: { foreignerId: attachment.foreignerId, typ: "WIZA", nrDecyzji: parsed.nrDecyzji },
+    }) : null);
+    const residenceData = {
+      foreignerId: attachment.foreignerId,
+      typ: "WIZA",
+      status: "BRAK_DANYCH",
+      sourceAttachmentId: attachment.id,
+      dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
+      dataDo: dataDo,
+      nrDecyzji: parsed.nrDecyzji || null,
+      flags: "[]",
+    };
+    if (existingResidence) {
+      await db.fdkResidenceBasis.update({ where: { id: existingResidence.id }, data: residenceData });
+    } else {
+      await db.fdkResidenceBasis.create({ data: residenceData });
+    }
     await db.fdkChangeLog.create({
       data: {
         foreignerId: attachment.foreignerId, changedBy: CHANGED_BY, field: "scrape",
-        oldValue: null, newValue: `Rozpoznano wizę: ${attachment.nazwaPliku}. wizaDo=${parsed.dataDo}.`,
+        oldValue: null, newValue: `Rozpoznano wizę: ${attachment.nazwaPliku}. Utworzono podstawę pobytu WIZA.`,
       },
     });
     return { ok: true, detectedType: "WIZA" };
   }
 
-  // Create/update employment base
-  let existingBase = null;
-  if (docType === "OSWIADCZENIE" && parsed.nrOswiadczenia) {
-    existingBase = await db.fdkEmploymentBase.findFirst({
-      where: { foreignerId: attachment.foreignerId, typ: docType, nrOswiadczenia: parsed.nrOswiadczenia },
-    });
-  } else if (docType !== "OSWIADCZENIE" && parsed.nrDecyzji) {
-    existingBase = await db.fdkEmploymentBase.findFirst({
-      where: { foreignerId: attachment.foreignerId, typ: docType, nrDecyzji: parsed.nrDecyzji },
-    });
-  }
-  if (!existingBase && parsed.dataOd && parsed.dataDo) {
-    existingBase = await db.fdkEmploymentBase.findFirst({
-      where: {
-        foreignerId: attachment.foreignerId, typ: docType,
-        dataOd: new Date(parsed.dataOd), dataDo: new Date(parsed.dataDo),
+  // --- Map detectedType to v2 residence + employment types ---
+  // Swobodny dostęp types: firma/wynagrodzenie should be empty
+  const SWOBODNY_DOSTEP = new Set([
+    "OD_POBYT_STALY", "OD_REZYDENT_UE", "OD_UCHODZCA", "OD_OCHRONA_UZUP",
+    "OD_UE", "OD_UK_WYSTAPIENIE", "OD_WIZA_HUMAN", "OD_MALZONEK_PL",
+    "OD_CZLONEK_RODZINY", "OD_HUMANITARNE", "OD_BLUE_CARD", "OD_ABSOLWENT",
+  ]);
+  // Type mapping (simplified from legalizacja-config.ts mapDetectedTypeToBaseTypes)
+  const TYPE_MAP = {
+    TRC_FDK: { r: "TRC_FDK", e: "TRC_FDK" },
+    TRC_BLUE_CARD: { r: "TRC_BLUE_CARD", e: "TRC_BLUE_CARD" },
+    TRC_HUMANITARNE: { r: "TRC_HUMANITARNE", e: "OD_HUMANITARNE" },
+    TRC_POBYT_Z_CUDZ: { r: "TRC_POBYT_Z_CUDZ", e: "OD_CZLONEK_RODZINY" },
+    TRC_MALZONEK_PL: { r: "TRC_MALZONEK_PL", e: "OD_MALZONEK_PL" },
+    TRC_STUDIA: { r: "TRC_STUDIA", e: "TRC_STUDIA" },
+    TRC_ABSOLWENT: { r: "TRC_ABSOLWENT", e: "TRC_ABSOLWENT" },
+    TRC_DZIALALNOSC: { r: "TRC_DZIALALNOSC", e: "TRC_DZIALALNOSC" },
+    KARTA_POBYTU: { r: "KARTA_POBYTU", e: null },
+    POBYT_STALY: { r: "POBYT_STALY", e: "OD_POBYT_STALY", indef: true },
+    REZYDENT_UE: { r: "REZYDENT_UE", e: "OD_REZYDENT_UE", indef: true },
+    STATUS_UCHODZCY: { r: "STATUS_UCHODZCY", e: "OD_UCHODZCA", indef: true },
+    OCHRONA_UZUPELNIAJACA: { r: "OCHRONA_UZUPELNIAJACA", e: "OD_OCHRONA_UZUP", indef: true },
+    ZEZWOLENIE_A: { r: null, e: "ZEZWOLENIE_A" },
+    OSWIADCZENIE: { r: null, e: "OSWIADCZENIE" },
+    POWIADOMIENIE_UA: { r: null, e: "POWIADOMIENIE_UA" },
+  };
+
+  const mapping = TYPE_MAP[docType] || { r: null, e: docType };
+  const employmentType = mapping.e;
+  const residenceType = mapping.r;
+  const isIndefinite = mapping.indef || false;
+
+  // --- Create/update EMPLOYMENT base (only if employmentType is set) ---
+  let baseId = null;
+  if (employmentType) {
+    let existingBase = null;
+    if (employmentType === "OSWIADCZENIE" && parsed.nrOswiadczenia) {
+      existingBase = await db.fdkEmploymentBase.findFirst({
+        where: { foreignerId: attachment.foreignerId, typ: employmentType, nrOswiadczenia: parsed.nrOswiadczenia },
+      });
+    } else if (parsed.nrDecyzji) {
+      existingBase = await db.fdkEmploymentBase.findFirst({
+        where: { foreignerId: attachment.foreignerId, typ: employmentType, nrDecyzji: parsed.nrDecyzji },
+      });
+    }
+    if (!existingBase && parsed.dataOd && parsed.dataDo) {
+      existingBase = await db.fdkEmploymentBase.findFirst({
+        where: {
+          foreignerId: attachment.foreignerId, typ: employmentType,
+          dataOd: new Date(parsed.dataOd), dataDo: new Date(parsed.dataDo),
+        },
+      });
+    }
+
+    const isSwobodny = SWOBODNY_DOSTEP.has(employmentType);
+    const baseData = {
+      foreignerId: attachment.foreignerId,
+      typ: employmentType,
+      status: "BRAK_DANYCH",
+      dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
+      dataDo: isIndefinite ? null : (parsed.dataDo ? new Date(parsed.dataDo) : null),
+      rodzajUmowy: isSwobodny ? null : (parsed.rodzajUmowy || null),
+      stanowisko: isSwobodny ? null : (parsed.stanowisko || null),
+      firma: isSwobodny ? null : (parsed.firma || null),
+      sourceAttachmentId: attachment.id,
+    };
+
+    if (employmentType === "OSWIADCZENIE") {
+      baseData.nrOswiadczenia = parsed.nrOswiadczenia || null;
+    } else {
+      baseData.nrDecyzji = parsed.nrDecyzji || null;
+    }
+    if (!isSwobodny && parsed.wynagrodzenie) baseData.wynagrodzenie = parsed.wynagrodzenie;
+    if (!isSwobodny && parsed.wymiarCzasu) baseData.wymiarCzasu = parsed.wymiarCzasu;
+
+    if (existingBase) {
+      const updateFields = {};
+      for (const [key, value] of Object.entries(baseData)) {
+        if (key === "foreignerId") continue;
+        if (value !== null && value !== undefined) updateFields[key] = value;
+      }
+      await db.fdkEmploymentBase.update({ where: { id: existingBase.id }, data: updateFields });
+      baseId = existingBase.id;
+    } else {
+      const base = await db.fdkEmploymentBase.create({ data: baseData });
+      baseId = base.id;
+    }
+
+    await db.fdkChangeLog.create({
+      data: {
+        foreignerId: attachment.foreignerId, changedBy: CHANGED_BY, field: "scrape",
+        oldValue: null,
+        newValue: `${existingBase ? "Zaktualizowano" : "Utworzono"} podstawę zatrudnienia #${baseId} (${employmentType}) z pliku: ${attachment.nazwaPliku}`,
       },
     });
   }
 
-  const baseData = {
-    foreignerId: attachment.foreignerId,
-    typ: docType,
-    status: "BRAK_DANYCH",
-    dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
-    dataDo: parsed.dataDo ? new Date(parsed.dataDo) : null,
-    rodzajUmowy: parsed.rodzajUmowy || null,
-    stanowisko: parsed.stanowisko || null,
-    firma: parsed.firma || null,
-    sourceAttachmentId: attachment.id,
-  };
+  // --- Create/update RESIDENCE base (v2) ---
+  if (residenceType) {
+    const hasResidenceData = !!(parsed.nrDecyzji || parsed.dataOd || parsed.dataDo);
+    if (hasResidenceData) {
+      let existingResidence = await db.fdkResidenceBasis.findFirst({
+        where: { foreignerId: attachment.foreignerId, typ: residenceType, sourceAttachmentId: attachment.id },
+      });
+      if (!existingResidence && parsed.nrDecyzji) {
+        existingResidence = await db.fdkResidenceBasis.findFirst({
+          where: { foreignerId: attachment.foreignerId, typ: residenceType, nrDecyzji: parsed.nrDecyzji },
+        });
+      }
 
-  if (docType === "OSWIADCZENIE") {
-    baseData.nrOswiadczenia = parsed.nrOswiadczenia || null;
-  } else {
-    baseData.nrDecyzji = parsed.nrDecyzji || null;
-  }
-  if (parsed.wynagrodzenie) baseData.wynagrodzenie = parsed.wynagrodzenie;
+      const residenceData = {
+        foreignerId: attachment.foreignerId,
+        typ: residenceType,
+        status: "BRAK_DANYCH",
+        sourceAttachmentId: attachment.id,
+        dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
+        dataDo: isIndefinite ? null : (parsed.dataDo ? new Date(parsed.dataDo) : null),
+        nrDecyzji: parsed.nrDecyzji || null,
+        urzad: parsed.urzad || null,
+        flags: "[]",
+      };
 
-  let baseId;
-  if (existingBase) {
-    const updateFields = {};
-    for (const [key, value] of Object.entries(baseData)) {
-      if (key === "foreignerId") continue;
-      if (value !== null && value !== undefined) updateFields[key] = value;
+      if (existingResidence) {
+        const updateFields = {};
+        for (const [key, value] of Object.entries(residenceData)) {
+          if (key === "foreignerId") continue;
+          if (value !== null && value !== undefined) updateFields[key] = value;
+        }
+        await db.fdkResidenceBasis.update({ where: { id: existingResidence.id }, data: updateFields });
+      } else {
+        await db.fdkResidenceBasis.create({ data: residenceData });
+      }
+
+      await db.fdkChangeLog.create({
+        data: {
+          foreignerId: attachment.foreignerId, changedBy: CHANGED_BY, field: "residence_base",
+          oldValue: null,
+          newValue: `${existingResidence ? "Zaktualizowano" : "Utworzono"} podstawę pobytu (${residenceType}) z pliku: ${attachment.nazwaPliku}`,
+        },
+      });
     }
-    await db.fdkEmploymentBase.update({ where: { id: existingBase.id }, data: updateFields });
-    baseId = existingBase.id;
-  } else {
-    const base = await db.fdkEmploymentBase.create({ data: baseData });
-    baseId = base.id;
-  }
 
-  await db.fdkChangeLog.create({
-    data: {
-      foreignerId: attachment.foreignerId, changedBy: CHANGED_BY, field: "scrape",
-      oldValue: null,
-      newValue: `${existingBase ? "Zaktualizowano" : "Utworzono"} podstawę #${baseId} (${docType}) z pliku: ${attachment.nazwaPliku}`,
-    },
-  });
-
-  // Residence permits
-  const RESIDENCE_TYPES = ["KARTA_POBYTU", "BLUE_CARD", "TRC_FDK", "TRC_HUMANITARNE", "TRC_POBYT_Z_CUDZ", "TRC_MALZONEK_PL", "TRC_STUDIA", "TRC_ABSOLWENT", "TRC_DZIALALNOSC", "TRC_BLUE_CARD", "STATUS_UCHODZCY"];
-  if (RESIDENCE_TYPES.includes(docType) && parsed.dataDo) {
-    const dataDo = new Date(parsed.dataDo);
-    if (!foreigner.decyzjaPobytowaDo || dataDo > foreigner.decyzjaPobytowaDo) {
-      await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: { decyzjaPobytowaDo: dataDo } });
+    // Update decyzjaPobytowaDo
+    if (parsed.dataDo && !isIndefinite) {
+      const dataDo = new Date(parsed.dataDo);
+      if (!foreigner.decyzjaPobytowaDo || dataDo > foreigner.decyzjaPobytowaDo) {
+        await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: { decyzjaPobytowaDo: dataDo } });
+      }
     }
   }
 
@@ -813,11 +989,13 @@ async function main() {
     select: { foreignerId: true, nazwaPliku: true, rozmiarBytes: true },
   });
   const attachmentDedup = new Set();       // exact: foreignerId|nazwaPliku|rozmiarBytes
-  const attachmentSizeDedup = new Set();   // content dedup: foreignerId|rozmiarBytes (same content, different name)
+  const attachmentSizeDedup = new Set();   // content dedup: foreignerId|rozmiarBytes (approximate — supplemented by hash below)
   for (const a of existingAttachments) {
     attachmentDedup.add(`${a.foreignerId}|${a.nazwaPliku}|${a.rozmiarBytes}`);
     attachmentSizeDedup.add(`${a.foreignerId}|${a.rozmiarBytes}`);
   }
+  // Hash-based dedup within local inventory (across person folders)
+  const localHashDedup = new Map(); // foreignerId|hash → first file path
 
   // Match each person
   const report = []; // report rows
@@ -903,9 +1081,14 @@ async function main() {
           fileStatus = "juz_istnieje";
           summary.filesAlreadyExist++;
         } else if (attachmentSizeDedup.has(dedupKeySizeOnly)) {
-          // Same content under different name — skip
+          // Same size under different name — likely duplicate content
           fileStatus = "duplikat_tresci";
           uwagi = "Ten sam rozmiar co istniejący plik (inna nazwa) — duplikat treści";
+          summary.filesContentDup++;
+        } else if (foreignerId && localHashDedup.has(`${foreignerId}|${file.hash}`)) {
+          // Same hash within this sync batch — identical content
+          fileStatus = "duplikat_tresci";
+          uwagi = `Identyczna treść (hash) co: ${localHashDedup.get(`${foreignerId}|${file.hash}`)}`;
           summary.filesContentDup++;
         } else {
           // Check if same name but different size exists
@@ -918,6 +1101,8 @@ async function main() {
           } else {
             fileStatus = "do_wgrania";
             summary.filesToUpload++;
+            // Register hash for in-batch dedup
+            if (foreignerId) localHashDedup.set(`${foreignerId}|${file.hash}`, file.fileName);
           }
         }
       }

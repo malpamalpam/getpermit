@@ -26,6 +26,7 @@ export type FolderType =
   | "trc"
   | "oswiadczenie"
   | "zezwolenie"
+  | "wspolpraca"
   | "dokumenty_rodziny"
   | "inne_dokumenty";
 
@@ -34,6 +35,7 @@ export const FOLDER_LABELS: Record<FolderType, string> = {
   trc: "TRC",
   oswiadczenie: "Oświadczenie",
   zezwolenie: "Zezwolenie",
+  wspolpraca: "Współpraca",
   dokumenty_rodziny: "Dokumenty członków rodziny",
   inne_dokumenty: "Inne dokumenty",
 };
@@ -171,6 +173,17 @@ const ZEZW_FILENAME_PATTERNS = [
   /zawiadomieni[ea].*podj[ęe]ci/i,
 ];
 
+/** Filename patterns → "Współpraca" folder (FDK cooperation agreements, RODO) */
+const WSPOLPRACA_FILENAME_PATTERNS = [
+  /umowa[\s_-]*wsp[oó][łl]prac/i,
+  /umowa_wspolpracy_fdk/i,
+  /wsp[oó][łl]prac.*fdk/i,
+  /\brodo\b/i,
+  /polityka[\s_-]*bezpiecze[nń]stwa/i,
+  /loginy.*has[łl]a/i,
+  /formularz[\s_-]*zg[łl]oszenia/i,
+];
+
 // ============================================================================
 // Main classifier
 // ============================================================================
@@ -203,6 +216,11 @@ export function classifyToFolder(
   }
 
   const fnLower = filename.toLowerCase();
+
+  // 2a. Współpraca (FDK agreements, RODO) — check before procedures
+  if (WSPOLPRACA_FILENAME_PATTERNS.some((p) => p.test(fnLower))) {
+    return "wspolpraca";
+  }
 
   // 2. FILENAME-based procedure detection FIRST — catches procedural docs
   //    even when detectedType says TRC_FDK or OSWIADCZENIE (scraper often

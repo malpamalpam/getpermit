@@ -50,7 +50,7 @@ describe("classifyDocument — decyzje pobytowe", () => {
     Uzasadnienie:`;
     const result = classifyDocument(text);
     expect(result.residenceType).toBe("POBYT_STALY");
-    expect(result.employmentType).toBe("POBYT_STALY");
+    expect(result.employmentType).toBe("OD_POBYT_STALY");
     expect(result.isIndefinite).toBe(true);
   });
 
@@ -69,7 +69,7 @@ describe("classifyDocument — decyzje pobytowe", () => {
     Uzasadnienie:`;
     const result = classifyDocument(text);
     expect(result.residenceType).toBe("REZYDENT_UE");
-    expect(result.employmentType).toBe("REZYDENT_UE");
+    expect(result.employmentType).toBe("OD_REZYDENT_UE");
     expect(result.isIndefinite).toBe(true);
   });
 
@@ -90,7 +90,7 @@ describe("classifyDocument — decyzje pobytowe", () => {
     Uzasadnienie:`;
     const result = classifyDocument(text);
     expect(result.residenceType).toBe("TRC_MALZONEK_PL");
-    expect(result.employmentType).toBe("TRC_MALZONEK_PL");
+    expect(result.employmentType).toBe("OD_MALZONEK_PL");
   });
 
   it("classifies TRC – pobyt z cudzoziemcem (art.159)", () => {
@@ -100,7 +100,7 @@ describe("classifyDocument — decyzje pobytowe", () => {
     Uzasadnienie:`;
     const result = classifyDocument(text);
     expect(result.residenceType).toBe("TRC_POBYT_Z_CUDZ");
-    expect(result.employmentType).toBe("TRC_POBYT_Z_CUDZ");
+    expect(result.employmentType).toBe("OD_CZLONEK_RODZINY");
   });
 
   it("classifies TRC – humanitarne (art.186 ust.1 pkt 9)", () => {
@@ -110,7 +110,7 @@ describe("classifyDocument — decyzje pobytowe", () => {
     Uzasadnienie:`;
     const result = classifyDocument(text);
     expect(result.residenceType).toBe("TRC_HUMANITARNE");
-    expect(result.employmentType).toBe("TRC_HUMANITARNE");
+    expect(result.employmentType).toBe("OD_HUMANITARNE");
   });
 
   it("classifies TRC – absolwent (art.186 ust.1 pkt 6)", () => {
@@ -380,7 +380,7 @@ describe("classifyDocument — status uchodźcy", () => {
     Uzasadnienie:`;
     const result = classifyDocument(text);
     expect(result.residenceType).toBe("STATUS_UCHODZCY");
-    expect(result.employmentType).toBe("STATUS_UCHODZCY");
+    expect(result.employmentType).toBe("OD_UCHODZCA");
     expect(result.isIndefinite).toBe(true);
   });
 });

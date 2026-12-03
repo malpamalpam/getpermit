@@ -108,11 +108,16 @@ function normalizeFirmaForMatch(s: string | null | undefined): string | null {
 /**
  * Apply computeStatus to an array of employment bases.
  * Returns new array with computed status field.
- * Also enforces: only one residence permit (KARTA_POBYTU/BLUE_CARD) can be AKTYWNE.
- * Others are marked NIEAKTYWNE (superseded by the newest one).
+ *
+ * Key rules:
+ * - Art. 108: if POBYT_NA_PRZEDLUZENIU exists (wniosek złożony w terminie),
+ *   expired TRC/WP bases remain AKTYWNE until new decision.
+ * - POBYT_NA_PRZEDLUZENIU does NOT absorb/deactivate existing permits.
+ * - Only one TRC can be active; absorption of WP by TRC still applies.
  */
 export function withComputedStatuses<T extends { id?: number; typ?: string; status: string; dataOd: Date | null; dataDo: Date | null; dataZakPracy?: Date | null; rodzajUmowy?: string | null; firma?: string | null; stanowisko?: string | null }>(
-  bases: T[]
+  bases: T[],
+  residenceBases?: { typ?: string; status?: string; dataOd: Date | null; dataDo: Date | null }[],
 ): T[] {
   const uaTypes = ["ZGLOSZENIE_UA", "POWIADOMIENIE_UA"];
   const TRC_TYPES = new Set([
@@ -123,6 +128,16 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
   const ABSORBABLE_TYPES = new Set([
     "ZEZWOLENIE_A", "ZEZWOLENIE_A_KONT", "ZEZWOLENIE", "OSWIADCZENIE",
   ]);
+
+  // Art. 108: Check if there's an active/pending POBYT_NA_PRZEDLUZENIU (stempel/UPO)
+  // If so, the previous TRC/WP bases continue despite dataDo passing.
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const allBases = [...bases, ...(residenceBases ?? [])];
+  const hasPendingApplication = allBases.some(
+    (b) => b.typ === "POBYT_NA_PRZEDLUZENIU" && b.dataOd &&
+      new Date(b.dataOd.getFullYear(), b.dataOd.getMonth(), b.dataOd.getDate()) <= today
+  );
 
   // Step 1: Compute raw date-based status for all bases
   const computed = bases.map((b) => {
@@ -135,15 +150,27 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
       return { ...b, status: "AKTYWNE" as typeof b.status };
     }
     // ALL other types: compute from dates (ignore DB NIEAKTYWNE — it may be stale from scraper)
-    return { ...b, status: computeStatus(b) as typeof b.status };
+    const rawStatus = computeStatus(b) as typeof b.status;
+
+    // Art. 108: if WYGASLE but pending application exists, keep AKTYWNE
+    // (only for TRC types and work permits, NOT for POBYT_NA_PRZEDLUZENIU itself)
+    if (rawStatus === "WYGASLE" && hasPendingApplication && b.typ !== "POBYT_NA_PRZEDLUZENIU") {
+      const isExtendableType = (b.typ && (TRC_TYPES.has(b.typ) || ABSORBABLE_TYPES.has(b.typ)));
+      if (isExtendableType) {
+        return { ...b, status: "AKTYWNE" as typeof b.status, _extendedByArt108: true } as T & { _extendedByArt108?: boolean };
+      }
+    }
+
+    return { ...b, status: rawStatus };
   });
 
   // Step 2: Absorption — active TRC absorbs overlapping zezwolenie/oświadczenie
   // Rule: If there's an active TRC whose period overlaps, the zezwolenie/oświadczenie
   // gets status "WCHŁONIĘTE" with a reference to the absorbing TRC.
+  // IMPORTANT: POBYT_NA_PRZEDLUZENIU never absorbs anything.
   const TYPE_LABELS: Record<string, string> = {
-    TRC_FDK: "TRC — FDK", TRC_BLUE_CARD: "Blue Card", TRC_HUMANITARNE: "TRC — humanitarne",
-    TRC_INNY_PRACODAWCA: "TRC — inny pracodawca", TRC_POBYT_Z_CUDZ: "TRC — pobyt z cudzoziemcem",
+    TRC_FDK: "TRC — praca (FDK)", TRC_BLUE_CARD: "Blue Card", TRC_HUMANITARNE: "TRC — humanitarne",
+    TRC_INNY_PRACODAWCA: "TRC — praca (inny pracodawca)", TRC_POBYT_Z_CUDZ: "TRC — połączenie z rodziną",
     TRC_MALZONEK_PL: "TRC — małżonek PL", TRC_STUDIA: "TRC — studia",
     TRC_ABSOLWENT: "TRC — absolwent", TRC_DZIALALNOSC: "TRC — działalność",
     TRC_INNE_OKOLICZNOSCI: "TRC — inne okoliczności", KARTA_POBYTU: "TRC", BLUE_CARD: "Blue Card",

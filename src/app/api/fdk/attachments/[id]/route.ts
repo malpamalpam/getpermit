@@ -6,7 +6,7 @@ import { parseOswiadczeniePdf, ocrExtractStructured, getLastOcrError, detectDocu
 import { deactivatePreviousResidencePermits, namesMatch, isOswiadczenieAllowedForCitizenship } from "@/lib/fdk-queries";
 import { classifyToFolder } from "@/lib/folder-classifier";
 import { runPreWriteChecks, checkEmploymentResidenceConsistency } from "@/lib/pre-write-checks";
-import { mapDetectedTypeToBaseTypes } from "@/lib/legalizacja-config";
+import { mapDetectedTypeToBaseTypes, isSwobodnyDostep } from "@/lib/legalizacja-config";
 
 // Allow up to 120s for scrape action (OCR via Claude can take 30-60s for large multi-page scans)
 export const maxDuration = 120;
@@ -193,6 +193,9 @@ export async function GET(
       /^Noszone\s+Po/i,           // Birth certificate: "Noszone Po"
       /^Urodzony/i,               // Birth certificate: "Urodzony"
       /GRA[ŻZ]YNA\s+KOWALSKA/i,   // Known authorization agreement template name
+      /^PIO\b/i,                  // Handwritten note "PIO 14330465" — not a person
+      /^Numer\b/i,               // Handwritten note with a number
+      /^\d+$/,                   // Pure number — not a person name
     ];
     const isJunkName = JUNK_NAME_RE.some((p) => p.test(extractedFullName));
     // Transliterate Cyrillic names before comparing
@@ -348,8 +351,8 @@ export async function GET(
     const fnLower = attachment.nazwaPliku.toLowerCase();
     const isNoBasisByFilename = NO_BASIS_FILENAME_PATTERNS.some((p) => p.test(fnLower));
 
-    if (isNoBasisByFilename && !parsed.detectedType) {
-      // Filename strongly suggests non-basis document AND parser couldn't detect a basis type
+    if (isNoBasisByFilename) {
+      // Filename strongly suggests non-basis document — block basis creation regardless of detectedType
       await db.fdkChangeLog.create({
         data: {
           foreignerId: attachment.foreignerId,
@@ -533,6 +536,8 @@ export async function GET(
     }
 
     // Build type-specific data
+    // For swobodny dostęp types (OD_*): clear firma/wynagrodzenie/stanowisko
+    const isFreeAccess = isSwobodnyDostep(docType);
     const baseData: Record<string, unknown> = {
       foreignerId: attachment.foreignerId,
       typ: docType,
@@ -540,10 +545,9 @@ export async function GET(
       sourceAttachmentId: attachment.id,
       dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
       dataDo: parsed.dataDo ? new Date(parsed.dataDo) : null,
-      rodzajUmowy: parsed.rodzajUmowy || null,
-      stanowisko: parsed.stanowisko || null,
-      // przedmiotDziela: usunięte z zapisu (pkt 3 reguł legalizacji)
-      firma: parsed.firma || null,
+      rodzajUmowy: isFreeAccess ? null : (parsed.rodzajUmowy || null),
+      stanowisko: isFreeAccess ? null : (parsed.stanowisko || null),
+      firma: isFreeAccess ? null : (parsed.firma || null),
       urzad: parsed.urzad || null,
     };
 
@@ -561,8 +565,8 @@ export async function GET(
       }
     }
 
-    // Store wynagrodzenie — prefer structured format if available
-    if (parsed.wynagrodzenie) {
+    // Store wynagrodzenie — prefer structured format if available (skip for swobodny dostęp)
+    if (parsed.wynagrodzenie && !isFreeAccess) {
       if (parsed.parsedSalary && !parsed.parsedSalary.podejrzana) {
         // Use formatSalary for clean display
         const { formatSalary } = await import("@/lib/pdf-parser");
@@ -570,6 +574,10 @@ export async function GET(
       } else {
         baseData.wynagrodzenie = parsed.wynagrodzenie;
       }
+    }
+    // Store wymiarCzasu (skip for swobodny dostęp)
+    if (parsed.wymiarCzasu && !isFreeAccess) {
+      baseData.wymiarCzasu = parsed.wymiarCzasu;
     }
 
     let baseId: number;
