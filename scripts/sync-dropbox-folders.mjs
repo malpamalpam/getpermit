@@ -985,6 +985,7 @@ async function main() {
   console.log("\n--- ETAP 2: Dopasowanie do kartotek w GetPermit ---\n");
 
   const allForeigners = await db.fdkForeigner.findMany({
+    where: { hidden: false }, // skip archived/merged profiles
     select: { id: true, imie: true, nazwisko: true, nrPaszportu: true, dataUrodzenia: true, obywatelstwo: true },
   });
   console.log(`Profili w bazie: ${allForeigners.length}`);
@@ -1040,10 +1041,34 @@ async function main() {
     const folderTokens = normalizeNameTokens(`${parsed.imie ?? ""} ${parsed.nazwisko}`.trim());
     const key = nameKey(folderTokens);
 
-    // Match: exact, then subset
+    // Match: exact key, then fuzzy (prefix match on tokens), then subset
     let matches = foreignerMap.get(key) || [];
 
     if (matches.length === 0 && folderTokens.length > 0) {
+      // Fuzzy match: each folder token must prefix-match (3+ chars) at least one profile token
+      const fuzzyMatches = foreignerTokens.filter(({ tokens }) => {
+        if (tokens.length === 0) return false;
+        // All folder tokens must match a profile token (exact or prefix)
+        const allFolderMatch = folderTokens.every((ft) =>
+          tokens.some((pt) =>
+            ft === pt || (ft.length >= 3 && pt.length >= 3 && (ft.startsWith(pt.substring(0, 3)) || pt.startsWith(ft.substring(0, 3))))
+          )
+        );
+        // All profile tokens must match a folder token (exact or prefix) — prevents matching unrelated people
+        const allProfileMatch = tokens.every((pt) =>
+          folderTokens.some((ft) =>
+            ft === pt || (ft.length >= 3 && pt.length >= 3 && (ft.startsWith(pt.substring(0, 3)) || pt.startsWith(ft.substring(0, 3))))
+          )
+        );
+        return allFolderMatch && allProfileMatch;
+      });
+      if (fuzzyMatches.length > 0) {
+        matches = fuzzyMatches.map((s) => s.foreigner);
+      }
+    }
+
+    if (matches.length === 0 && folderTokens.length > 0) {
+      // Subset match: folder tokens ⊂ profile tokens or vice versa
       const subsetMatches = foreignerTokens.filter(({ tokens }) => {
         if (tokens.length === 0 || tokens.join("|") === key) return false;
         const aSubB = folderTokens.every((t) => tokens.includes(t));
