@@ -11,6 +11,7 @@ import {
   extractArticle,
   getToggleValue,
   setToggleValue,
+  dateUTC,
 } from "./legalizacja-config";
 
 describe("legalizacja-config", () => {
@@ -188,5 +189,53 @@ describe("legalizacja-config", () => {
         expect(CONFIG.employment_hierarchy[typ]).toBeDefined();
       }
     });
+  });
+});
+
+// ============================================================================
+// dateUTC — timezone-safe date creation
+// ============================================================================
+
+describe("dateUTC", () => {
+  it("parses YYYY-MM-DD at UTC midnight (no timezone shift)", () => {
+    const d = dateUTC("2024-01-09")!;
+    expect(d.getUTCFullYear()).toBe(2024);
+    expect(d.getUTCMonth()).toBe(0);
+    expect(d.getUTCDate()).toBe(9);
+    expect(d.getUTCHours()).toBe(0);
+  });
+
+  it("preserves date at year boundary (31.12 / 01.01)", () => {
+    const d1 = dateUTC("2025-12-31")!;
+    expect(d1.getUTCDate()).toBe(31);
+    expect(d1.getUTCMonth()).toBe(11);
+
+    const d2 = dateUTC("2026-01-01")!;
+    expect(d2.getUTCDate()).toBe(1);
+    expect(d2.getUTCMonth()).toBe(0);
+  });
+
+  it("preserves date at DST change (last Sunday of March/October)", () => {
+    // 2024-03-31 = DST change in CET (winter → summer)
+    const d1 = dateUTC("2024-03-31")!;
+    expect(d1.getUTCDate()).toBe(31);
+
+    // 2024-10-27 = DST change in CET (summer → winter)
+    const d2 = dateUTC("2024-10-27")!;
+    expect(d2.getUTCDate()).toBe(27);
+  });
+
+  it("returns null for empty/null input", () => {
+    expect(dateUTC("")).toBeNull();
+    expect(dateUTC(null as unknown as string)).toBeNull();
+  });
+
+  it("works with year/month/day arguments", () => {
+    // Note: month is 0-based (same as Date constructor)
+    const d = dateUTC(2023, 9, 26)!; // Oct 26, 2023
+    expect(d.getUTCFullYear()).toBe(2023);
+    expect(d.getUTCMonth()).toBe(9);
+    expect(d.getUTCDate()).toBe(26);
+    expect(d.getUTCHours()).toBe(0);
   });
 });

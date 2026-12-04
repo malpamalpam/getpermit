@@ -115,6 +115,7 @@ export default async function FdkPage({
         where: where as never,
         include: {
           employmentBases: { orderBy: [{ status: "asc" }, { dataDo: "desc" }] },
+          residenceBases: { select: { typ: true, status: true, dataOd: true, dataDo: true } },
           _count: { select: { attachments: true } },
         },
         orderBy: { nazwisko: "asc" },
@@ -123,6 +124,7 @@ export default async function FdkPage({
         where: where as never,
         include: {
           employmentBases: { orderBy: [{ status: "asc" }, { dataDo: "desc" }] },
+          residenceBases: { select: { typ: true, status: true, dataOd: true, dataDo: true } },
           _count: { select: { attachments: true } },
         },
         orderBy: { nazwisko: "asc" },
@@ -388,6 +390,12 @@ export default async function FdkPage({
                     </td>
                     <td className="px-4 py-3 text-primary/70">
                       {(() => {
+                        // Check for indefinite residence basis (uchodźca, pobyt stały, etc.)
+                        const INDEF = new Set(["POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "OBYWATEL_UE"]);
+                        const hasIndefinite = (f as { residenceBases?: { typ: string; dataOd: Date | null }[] }).residenceBases?.some(
+                          (rb) => INDEF.has(rb.typ) && rb.dataOd && rb.dataOd <= new Date()
+                        );
+                        if (hasIndefinite) return "bezterminowo";
                         const pobytDate = f.decyzjaPobytowaDo ?? f.wizaDo ?? null;
                         if (!pobytDate) return "—";
                         return `${String(pobytDate.getUTCDate()).padStart(2, "0")}.${String(pobytDate.getUTCMonth() + 1).padStart(2, "0")}.${pobytDate.getUTCFullYear()}`;

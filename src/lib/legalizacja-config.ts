@@ -8,6 +8,38 @@
  */
 
 // ============================================================================
+// Date helper — prevents timezone shift (CET midnight → UTC = previous day)
+// ============================================================================
+
+/**
+ * Parse "YYYY-MM-DD" string to Date at UTC midnight.
+ * Prevents the common bug where `new Date("2024-01-09")` in CET creates
+ * 2024-01-08T23:00:00Z (previous day in UTC).
+ *
+ * Usage: `dateUTC("2024-01-09")` → Date(2024-01-09T00:00:00Z)
+ *        `dateUTC(2024, 0, 9)`  → Date(2024-01-09T00:00:00Z)
+ */
+export function dateUTC(yearOrStr: string | number, month?: number, day?: number): Date | null {
+  if (typeof yearOrStr === "string") {
+    if (!yearOrStr || yearOrStr.trim() === "") return null;
+    const s = yearOrStr.trim();
+    // "YYYY-MM-DD" → append T00:00:00Z to force UTC
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const d = new Date(s + "T00:00:00Z");
+      return isNaN(d.getTime()) ? null : d;
+    }
+    // Other formats: try as-is
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  // new Date(year, month, day) → Date.UTC
+  if (month !== undefined && day !== undefined) {
+    return new Date(Date.UTC(yearOrStr, month, day));
+  }
+  return null;
+}
+
+// ============================================================================
 // Types
 // ============================================================================
 
@@ -512,8 +544,10 @@ export const CONFIG: LegalizacjaConfig = {
   },
 
   fdk_identifiers: {
-    names: ["Firma Dla Każdego", "firma dla każdego", "FIRMA DLA KAŻDEGO", "Firma Dla Kazdego"],
-    addresses: ["Lwowska 5/15", "ul. Lwowska 5/15"],
+    names: ["Firma Dla Każdego", "firma dla każdego", "FIRMA DLA KAŻDEGO", "Firma Dla Kazdego", "Fundacja Firma Dla Każdego", "FUNDACJA FIRMA DLA KAŻDEGO"],
+    addresses: ["Lwowska 5/15", "ul. Lwowska 5/15", "Lwowska 5 lok. 15", "ul. Lwowska 5 lok. 15"],
+    /** Pełna nazwa prawna FDK (do wyświetlania i porównywania) */
+    fullName: "Fundacja Firma Dla Każdego, ul. Lwowska 5 lok. 15, 00-660 Warszawa",
     nip: "7010962890",
   },
 

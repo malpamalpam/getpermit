@@ -340,9 +340,23 @@ export async function deactivatePreviousResidencePermits(
 }
 
 /**
+ * Slavic patronymic suffixes — these tokens are NOT part of the official name
+ * and should be ignored when comparing document name vs profile name.
+ * E.g. "Маргарита Дмитриевна Казьмина" → remove "Дмитриевна"
+ */
+const PATRONYMIC_SUFFIXES = /(?:ovich|ovna|evna|yevna|ievna|evich|ievich|o[gğ]lu|qizi|kizi)$/i;
+const PATRONYMIC_CYR = /(?:ович|овна|евна|ьевна|евич|ьевич|іевна|ієвна|іович|ійович)$/;
+
+function isPatronymic(token: string): boolean {
+  return PATRONYMIC_SUFFIXES.test(token) || PATRONYMIC_CYR.test(token);
+}
+
+/**
  * Tolerant name comparison for scrape verification.
  * Returns true if names are "close enough" (transliteration variants, subset match).
  * Returns false only for clearly different people.
+ *
+ * Ignores patronymics (отчество): "Дмитриевна", "Petrovich", "oğlu" etc.
  */
 export function namesMatch(
   extractedName: string,
@@ -352,7 +366,9 @@ export function namesMatch(
     s.toLowerCase()
       .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
       .replace(/[-_]/g, " ")
-      .split(/\s+/).filter(Boolean).sort();
+      .split(/\s+/).filter(Boolean)
+      .filter(t => !isPatronymic(t)) // strip patronymics
+      .sort();
 
   const extracted = normalize(extractedName);
   const profile = normalize(profileName);
@@ -463,18 +479,35 @@ export function computeResidenceStatus(foreigner: {
   upoDoreczone: Date | null;
   ochronaCzasowaUkr: boolean | null;
   employmentBases: { typ: string; status: string }[];
+  residenceBases?: { typ: string; status: string; dataOd: Date | null; dataDo: Date | null }[];
 }): ResidenceStatus {
   const now = new Date();
 
+  // Check v2 residence bases for active/indefinite permits
+  const INDEFINITE_RES_TYPES = new Set([
+    "POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "OBYWATEL_UE",
+  ]);
+  const residenceBases = foreigner.residenceBases ?? [];
+  const hasActiveResidenceBasis = residenceBases.some((rb) => {
+    // Indefinite types: active if dataOd is in the past, regardless of dataDo
+    if (INDEFINITE_RES_TYPES.has(rb.typ) && rb.dataOd && rb.dataOd <= now) return true;
+    // Terminal types: active if dataDo in the future
+    if (rb.dataDo && rb.dataDo >= now && rb.dataOd && rb.dataOd <= now) return true;
+    return false;
+  });
+  const hasPendingProcedure = residenceBases.some(
+    (rb) => rb.typ === "POBYT_NA_PRZEDLUZENIU" && rb.dataOd && rb.dataOd <= now
+  );
+
   const kpActive = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo >= now;
   const wizaActive = foreigner.wizaDo && foreigner.wizaDo >= now;
-  const hasUpo = !!foreigner.upoDoreczone;
+  const hasUpo = !!foreigner.upoDoreczone || hasPendingProcedure;
   const hasOchronaUkr = !!foreigner.ochronaCzasowaUkr;
   const isEuCitizen = foreigner.employmentBases.some(
     (b) => b.typ === "DOSTEP_UE" && b.status === "AKTYWNE"
   );
 
-  const hasActiveDoc = kpActive || wizaActive || hasOchronaUkr || isEuCitizen;
+  const hasActiveDoc = kpActive || wizaActive || hasOchronaUkr || isEuCitizen || hasActiveResidenceBasis;
 
   // Active document + pending procedure → active is primary
   if (hasActiveDoc && hasUpo) return "aktualna_z_procedura";
@@ -488,7 +521,10 @@ export function computeResidenceStatus(foreigner: {
   // Expired — had something but it's past
   const kpExpired = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo < now;
   const wizaExpired = foreigner.wizaDo && foreigner.wizaDo < now;
-  if (kpExpired || wizaExpired) return "wygasla";
+  const hasExpiredResidence = residenceBases.some(
+    (rb) => rb.dataDo && rb.dataDo < now && !INDEFINITE_RES_TYPES.has(rb.typ)
+  );
+  if (kpExpired || wizaExpired || hasExpiredResidence) return "wygasla";
 
   return "brak";
 }

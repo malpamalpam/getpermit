@@ -39,6 +39,7 @@ interface EmploymentBase {
   brakujaceDokumenty: string | null;
   uwagiKp: string | null;
   wynagrodzenie: string | null;
+  wymiarCzasu: string | null;
   dataZgloszeniaUmowy: Date | null;
   dataPodjPracy: Date | null;
   dataNiepodjPracy: Date | null;
@@ -295,6 +296,7 @@ export function EmploymentBasesTab({ foreignerId, bases, hasActiveResidence, oby
                 /* === Pola ZAWSZE widoczne (pkt 1 — jednolite pola) === */
                 ["Okres", b.dataOd || b.dataDo ? (b.dataOd && !b.dataDo ? `od ${fmt(b.dataOd)}` : `${fmt(b.dataOd)} – ${fmt(b.dataDo)}`) : "–"],
                 ["Wynagrodzenie", b.wynagrodzenie || "–"],
+                ["Wymiar czasu", b.wymiarCzasu],
                 ["Stanowisko / rodzaj pracy", b.stanowisko ?? b.podjeciePracy ?? "–"],
                 ["Rodzaj umowy", b.rodzajUmowy || "–"],
                 ["Firma", b.firma || "–"],

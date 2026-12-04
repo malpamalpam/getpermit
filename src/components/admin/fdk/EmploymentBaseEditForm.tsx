@@ -50,6 +50,7 @@ interface EmploymentBase {
   brakujaceDokumenty: string | null;
   uwagiKp: string | null;
   wynagrodzenie: string | null;
+  wymiarCzasu: string | null;
   dataZgloszeniaUmowy: Date | null;
   dataPodjPracy: Date | null;
   dataNiepodjPracy: Date | null;
@@ -217,6 +218,7 @@ export function EmploymentBaseEditForm({ foreignerId, base, obywatelstwo, onClos
   const [uwagiUa, setUwagiUa] = useState(base?.uwagiUa ?? "");
   // Wynagrodzenie (wspólne)
   const [wynagrodzenie, setWynagrodzenie] = useState(base?.wynagrodzenie ?? "");
+  const [wymiarCzasu, setWymiarCzasu] = useState(base?.wymiarCzasu ?? "");
   // Daty zgłoszeniowe
   const [dataZgloszeniaUmowy, setDataZgloszeniaUmowy] = useState(fmtDate(base?.dataZgloszeniaUmowy));
   const [dataPodjPracy, setDataPodjPracy] = useState(fmtDate(base?.dataPodjPracy));
@@ -262,6 +264,7 @@ export function EmploymentBaseEditForm({ foreignerId, base, obywatelstwo, onClos
       dataPodjecia,
       uwagiUa,
       wynagrodzenie,
+      wymiarCzasu,
       dataZgloszeniaUmowy,
       dataPodjPracy,
       dataNiepodjPracy,
@@ -368,10 +371,16 @@ export function EmploymentBaseEditForm({ foreignerId, base, obywatelstwo, onClos
             </div>
           </div>
 
-          {/* Wynagrodzenie */}
-          <div>
-            <label className={labelCls}>Wysokość wynagrodzenia</label>
-            <input value={wynagrodzenie} onChange={(e) => setWynagrodzenie(e.target.value)} className={inputCls} placeholder="np. 5 000 PLN brutto" />
+          {/* Wynagrodzenie + Wymiar czasu */}
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className={labelCls}>Wysokość wynagrodzenia</label>
+              <input value={wynagrodzenie} onChange={(e) => setWynagrodzenie(e.target.value)} className={inputCls} placeholder="np. 5 000 PLN brutto" />
+            </div>
+            <div>
+              <label className={labelCls}>Wymiar czasu</label>
+              <input value={wymiarCzasu} onChange={(e) => setWymiarCzasu(e.target.value)} className={inputCls} placeholder="np. pełny etat, 100 godz./mies." />
+            </div>
           </div>
 
           {/* Daty zgłoszeniowe */}

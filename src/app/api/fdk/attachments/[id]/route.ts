@@ -6,7 +6,7 @@ import { parseOswiadczeniePdf, ocrExtractStructured, getLastOcrError, detectDocu
 import { deactivatePreviousResidencePermits, namesMatch, isOswiadczenieAllowedForCitizenship } from "@/lib/fdk-queries";
 import { classifyToFolder } from "@/lib/folder-classifier";
 import { runPreWriteChecks, checkEmploymentResidenceConsistency } from "@/lib/pre-write-checks";
-import { mapDetectedTypeToBaseTypes, isSwobodnyDostep } from "@/lib/legalizacja-config";
+import { mapDetectedTypeToBaseTypes, isSwobodnyDostep, dateUTC } from "@/lib/legalizacja-config";
 
 // Allow up to 120s for scrape action (OCR via Claude can take 30-60s for large multi-page scans)
 export const maxDuration = 120;
@@ -194,8 +194,11 @@ export async function GET(
       /^Urodzony/i,               // Birth certificate: "Urodzony"
       /GRA[ŻZ]YNA\s+KOWALSKA/i,   // Known authorization agreement template name
       /^PIO\b/i,                  // Handwritten note "PIO 14330465" — not a person
+      /\bPIO\b/i,               // "PIO" anywhere (e.g. "14330465 Pio")
       /^Numer\b/i,               // Handwritten note with a number
       /^\d+$/,                   // Pure number — not a person name
+      /^\d+\s+\w{1,4}$/i,       // Number + short word (e.g. "14330465 Pio")
+      /^\w{1,4}\s+\d+$/i,       // Short word + number (e.g. "Pio 14330465")
     ];
     const isJunkName = JUNK_NAME_RE.some((p) => p.test(extractedFullName));
     // Transliterate Cyrillic names before comparing
@@ -252,7 +255,7 @@ export async function GET(
     const foreignerUpdateData: Record<string, unknown> = {};
     if (parsed.imie && !foreigner.imie) foreignerUpdateData.imie = parsed.imie;
     if (parsed.nazwisko && foreigner.nazwisko === "Nowy") foreignerUpdateData.nazwisko = parsed.nazwisko;
-    if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) foreignerUpdateData.dataUrodzenia = new Date(parsed.dataUrodzenia);
+    if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) foreignerUpdateData.dataUrodzenia = dateUTC(parsed.dataUrodzenia)!;
     if (parsed.obywatelstwo && !foreigner.obywatelstwo) foreignerUpdateData.obywatelstwo = parsed.obywatelstwo;
     if (parsed.nrPaszportu && !foreigner.nrPaszportu) foreignerUpdateData.nrPaszportu = parsed.nrPaszportu;
 
@@ -441,7 +444,7 @@ export async function GET(
     if (docType === "OSWIADCZENIE") {
       const citizenship = foreigner.obywatelstwo ?? parsed.obywatelstwo;
       if (citizenship) {
-        const allowed = await isOswiadczenieAllowedForCitizenship(citizenship, parsed.dataOd ? new Date(parsed.dataOd) : null);
+        const allowed = await isOswiadczenieAllowedForCitizenship(citizenship, parsed.dataOd ? dateUTC(parsed.dataOd) : null);
         if (!allowed) {
           // Próba reklasyfikacji — może to zezwolenie, powiadomienie UA, itp.
           // Ponownie wykrywamy typ z surowego tekstu, pomijając OSWIADCZENIE
@@ -529,8 +532,8 @@ export async function GET(
         where: {
           foreignerId: attachment.foreignerId,
           typ: docType,
-          dataOd: new Date(parsed.dataOd),
-          dataDo: new Date(parsed.dataDo),
+          dataOd: dateUTC(parsed.dataOd)!,
+          dataDo: dateUTC(parsed.dataDo)!,
         },
       });
     }
@@ -543,8 +546,8 @@ export async function GET(
       typ: docType,
       status: "BRAK_DANYCH",
       sourceAttachmentId: attachment.id,
-      dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
-      dataDo: parsed.dataDo ? new Date(parsed.dataDo) : null,
+      dataOd: parsed.dataOd ? dateUTC(parsed.dataOd) : null,
+      dataDo: parsed.dataDo ? dateUTC(parsed.dataDo) : null,
       rodzajUmowy: isFreeAccess ? null : (parsed.rodzajUmowy || null),
       stanowisko: isFreeAccess ? null : (parsed.stanowisko || null),
       firma: isFreeAccess ? null : (parsed.firma || null),
@@ -618,7 +621,7 @@ export async function GET(
     const isResidencePermit = docType === "KARTA_POBYTU" || docType === "BLUE_CARD" || docType.startsWith("TRC_")
       || ["POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "ZGODA_HUMANITARNA", "OBYWATEL_UE", "UMOWA_WYSTAPIENIA", "WIZA", "RUCH_BEZWIZOWY", "POBYT_NA_PRZEDLUZENIU", "PESEL_UKR", "POBYT_CUKR"].includes(docType as string);
     if (isResidencePermit && parsed.dataDo) {
-      const dataDo = new Date(parsed.dataDo);
+      const dataDo = dateUTC(parsed.dataDo)!;
       if (!foreigner.decyzjaPobytowaDo || dataDo > foreigner.decyzjaPobytowaDo) {
         await db.fdkForeigner.update({
           where: { id: attachment.foreignerId },
@@ -660,8 +663,8 @@ export async function GET(
           typ: validResidenceType,
           status: "BRAK_DANYCH",
           sourceAttachmentId: attachment.id,
-          dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
-          dataDo: typeMapping.isIndefinite ? null : (parsed.dataDo ? new Date(parsed.dataDo) : null),
+          dataOd: parsed.dataOd ? dateUTC(parsed.dataOd) : null,
+          dataDo: typeMapping.isIndefinite ? null : (parsed.dataDo ? dateUTC(parsed.dataDo) : null),
           nrDecyzji: parsed.nrDecyzji || null,
           urzad: parsed.urzad || null,
           confidence: null,
@@ -811,7 +814,7 @@ export async function POST(
             const updateData: Record<string, unknown> = {};
             if (parsed.imie && !foreigner.imie) updateData.imie = parsed.imie;
             if (parsed.nazwisko && foreigner.nazwisko === "Nowy") updateData.nazwisko = parsed.nazwisko;
-            if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) updateData.dataUrodzenia = new Date(parsed.dataUrodzenia);
+            if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) updateData.dataUrodzenia = dateUTC(parsed.dataUrodzenia)!;
             if (parsed.obywatelstwo && !foreigner.obywatelstwo) updateData.obywatelstwo = parsed.obywatelstwo;
             if (parsed.nrPaszportu && !foreigner.nrPaszportu) updateData.nrPaszportu = parsed.nrPaszportu;
 

@@ -92,7 +92,20 @@ describe("Kazmina — Margarita", () => {
 
   it("Cyrillic name: Казьмина Маргарита matches Kazmina Margarita", () => {
     expect(namesMatch("Kazmina Margarita", "Kazmina Margarita")).toBe(true);
-    // Transliteration is done before namesMatch in the route handler
+  });
+
+  it("patronymic name: Margarita Dmitrievna Kazmina matches KAZMINA MARGARITA", () => {
+    // Patronymic "Dmitrievna" should be stripped before comparison
+    expect(namesMatch("Margarita Dmitrievna Kazmina", "KAZMINA MARGARITA")).toBe(true);
+  });
+
+  it("three-part Cyrillic with patronymic matches Latin profile", () => {
+    // OCR extracts "Маргарита Дмитриевна Казьмина", transliterated to Latin
+    expect(namesMatch("Margarita Dmitrievna Kazmina", "Kazmina Margarita")).toBe(true);
+  });
+
+  it("true different person is still flagged", () => {
+    expect(namesMatch("Ivan Petrov", "KAZMINA MARGARITA")).toBe(false);
   });
 });
 
@@ -180,10 +193,12 @@ describe("Pona — Kenias Jimmy", () => {
   });
 
   it("kartka 'PIO 14330465' → NOT INNA OSOBA (junk name)", () => {
-    // "PIO" is a handwritten note, not a person's name
-    const extractedName = "Pio 14330465";
-    const isJunk = /^PIO\b/i.test(extractedName);
-    expect(isJunk).toBe(true);
+    // Various forms OCR might extract from handwritten "Numer-PIO 14330465"
+    const JUNK_PATTERNS = [/\bPIO\b/i, /^\d+\s+\w{1,4}$/i, /^\w{1,4}\s+\d+$/i];
+    const isJunk = (name) => JUNK_PATTERNS.some(p => p.test(name));
+    expect(isJunk("Pio 14330465")).toBe(true);
+    expect(isJunk("14330465 Pio")).toBe(true);
+    expect(isJunk("PIO")).toBe(true);
   });
 
   it("pisma and wnioski → NO basis", () => {

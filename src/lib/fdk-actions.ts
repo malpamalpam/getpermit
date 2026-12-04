@@ -141,6 +141,7 @@ const employmentBaseSchema = z.object({
   uwagiUa: optStr,
   // Wynagrodzenie
   wynagrodzenie: optStr,
+  wymiarCzasu: optStr,
   // Daty zgłoszeniowe
   dataZgloszeniaUmowy: optDate,
   dataPodjPracy: optDate,
@@ -154,9 +155,15 @@ const employmentBaseSchema = z.object({
 // HELPERS
 // =============================================================================
 
+/**
+ * Parse date string to Date at UTC midnight.
+ * Fixes timezone shift: "2024-01-09" must stay 2024-01-09 regardless of local timezone.
+ */
 function toDate(v: string | undefined | null): Date | null {
   if (!v || v.trim() === "") return null;
-  const d = new Date(v);
+  // Append T00:00:00Z to force UTC interpretation for date-only strings
+  const input = /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? v.trim() + "T00:00:00Z" : v;
+  const d = new Date(input);
   return isNaN(d.getTime()) ? null : d;
 }
 
@@ -220,6 +227,7 @@ function buildEmploymentBaseData(d: z.infer<typeof employmentBaseSchema>) {
     uwagiUa: d.uwagiUa || null,
     // Wynagrodzenie
     wynagrodzenie: d.wynagrodzenie || null,
+    wymiarCzasu: d.wymiarCzasu || null,
     // Daty zgłoszeniowe
     dataZgloszeniaUmowy: toDate(d.dataZgloszeniaUmowy),
     dataPodjPracy: toDate(d.dataPodjPracy),

@@ -111,6 +111,15 @@ function sha256(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
 }
 
+/** Parse date string "YYYY-MM-DD" to Date at UTC midnight (prevents timezone shift). */
+function dateUTC(s) {
+  if (!s) return null;
+  const str = String(s).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return new Date(str + "T00:00:00Z");
+  const d = new Date(str);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 function getTypPliku(ext) {
   return ext === "jpg" ? "jpeg" : ext;
 }
@@ -184,18 +193,26 @@ function transliterateCyr(str) {
 const JUNK_NAME_RE = [
   /nazwisk\w*\s+nadawc/i, /imi[eę]\s+i?\s*nazwisk/i, /podpis\s+osoby/i,
   /pe[lł]nomocnik/i, /cudzoziemiec/i, /^republik/i, /federacj/i,
-  /^nr\s+/i, /organ\s+wydaj/i, /^PIO\b/i, /^I\s+Nazwisko/i,
+  /^nr\s+/i, /organ\s+wydaj/i, /\bPIO\b/i, /^I\s+Nazwisko/i,
   /^Pl\s+Pl$/i, /\bMp$/i, /^Poland$/i, /\bPaszport$/i,
   /\bNadawcy$/i, /^Numer\b/i, /^\d+$/,
+  /^\d+\s+\w{1,4}$/i, /^\w{1,4}\s+\d+$/i,
 ];
 
-/** Token-based name match with Cyrillic transliteration */
+/** Check if token is a Slavic patronymic (отчество) */
+const PATRONYMIC_RE = /(?:ovich|ovna|evna|yevna|ievna|evich|ievich)$/i;
+const PATRONYMIC_CYR_RE = /(?:ович|овна|евна|ьевна|евич|ьевич)$/;
+function isPatronymic(t) {
+  return PATRONYMIC_RE.test(t) || PATRONYMIC_CYR_RE.test(t);
+}
+
+/** Token-based name match with Cyrillic transliteration + patronymic stripping */
 function namesMatchTokens(a, b) {
   // Transliterate Cyrillic before comparison
   const translitA = /[\u0400-\u04FF]/.test(a) ? transliterateCyr(a) : a;
   const translitB = /[\u0400-\u04FF]/.test(b) ? transliterateCyr(b) : b;
-  const tokA = normalizeNameTokens(translitA);
-  const tokB = normalizeNameTokens(translitB);
+  const tokA = normalizeNameTokens(translitA).filter(t => !isPatronymic(t));
+  const tokB = normalizeNameTokens(translitB).filter(t => !isPatronymic(t));
   if (tokA.length === 0 || tokB.length === 0) return true;
   let matchCount = 0;
   for (const ta of tokA) {
@@ -535,7 +552,7 @@ async function scrapeViaDb(attachmentId) {
   const updateData = {};
   if (parsed.imie && !foreigner.imie) updateData.imie = parsed.imie;
   if (parsed.nazwisko && foreigner.nazwisko === "Nowy") updateData.nazwisko = parsed.nazwisko;
-  if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) updateData.dataUrodzenia = new Date(parsed.dataUrodzenia);
+  if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) updateData.dataUrodzenia = dateUTC(parsed.dataUrodzenia);
   if (parsed.obywatelstwo && !foreigner.obywatelstwo) updateData.obywatelstwo = parsed.obywatelstwo;
   if (parsed.nrPaszportu && !foreigner.nrPaszportu) updateData.nrPaszportu = parsed.nrPaszportu;
 
@@ -618,7 +635,7 @@ async function scrapeViaDb(attachmentId) {
 
   // WIZA — tworzy residence basis (pobyt), NIE employment basis
   if (docType === "WIZA" && parsed.dataDo) {
-    const dataDo = new Date(parsed.dataDo);
+    const dataDo = dateUTC(parsed.dataDo);
     if (!foreigner.wizaDo || dataDo > foreigner.wizaDo) {
       await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: { wizaDo: dataDo } });
     }
@@ -633,7 +650,7 @@ async function scrapeViaDb(attachmentId) {
       typ: "WIZA",
       status: "BRAK_DANYCH",
       sourceAttachmentId: attachment.id,
-      dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
+      dataOd: parsed.dataOd ? dateUTC(parsed.dataOd) : null,
       dataDo: dataDo,
       nrDecyzji: parsed.nrDecyzji || null,
       flags: "[]",
@@ -701,7 +718,7 @@ async function scrapeViaDb(attachmentId) {
       existingBase = await db.fdkEmploymentBase.findFirst({
         where: {
           foreignerId: attachment.foreignerId, typ: employmentType,
-          dataOd: new Date(parsed.dataOd), dataDo: new Date(parsed.dataDo),
+          dataOd: dateUTC(parsed.dataOd), dataDo: dateUTC(parsed.dataDo),
         },
       });
     }
@@ -711,8 +728,8 @@ async function scrapeViaDb(attachmentId) {
       foreignerId: attachment.foreignerId,
       typ: employmentType,
       status: "BRAK_DANYCH",
-      dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
-      dataDo: isIndefinite ? null : (parsed.dataDo ? new Date(parsed.dataDo) : null),
+      dataOd: parsed.dataOd ? dateUTC(parsed.dataOd) : null,
+      dataDo: isIndefinite ? null : (parsed.dataDo ? dateUTC(parsed.dataDo) : null),
       rodzajUmowy: isSwobodny ? null : (parsed.rodzajUmowy || null),
       stanowisko: isSwobodny ? null : (parsed.stanowisko || null),
       firma: isSwobodny ? null : (parsed.firma || null),
@@ -767,8 +784,8 @@ async function scrapeViaDb(attachmentId) {
         typ: residenceType,
         status: "BRAK_DANYCH",
         sourceAttachmentId: attachment.id,
-        dataOd: parsed.dataOd ? new Date(parsed.dataOd) : null,
-        dataDo: isIndefinite ? null : (parsed.dataDo ? new Date(parsed.dataDo) : null),
+        dataOd: parsed.dataOd ? dateUTC(parsed.dataOd) : null,
+        dataDo: isIndefinite ? null : (parsed.dataDo ? dateUTC(parsed.dataDo) : null),
         nrDecyzji: parsed.nrDecyzji || null,
         urzad: parsed.urzad || null,
         flags: "[]",
@@ -796,7 +813,7 @@ async function scrapeViaDb(attachmentId) {
 
     // Update decyzjaPobytowaDo
     if (parsed.dataDo && !isIndefinite) {
-      const dataDo = new Date(parsed.dataDo);
+      const dataDo = dateUTC(parsed.dataDo);
       if (!foreigner.decyzjaPobytowaDo || dataDo > foreigner.decyzjaPobytowaDo) {
         await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: { decyzjaPobytowaDo: dataDo } });
       }
@@ -831,14 +848,14 @@ function validateScrapeResult(parsed, fileName, today) {
 
   // Status checks
   if (parsed.dataDo) {
-    const dataDo = new Date(parsed.dataDo);
+    const dataDo = dateUTC(parsed.dataDo);
     const todayDate = today || new Date();
     if (dataDo < todayDate) {
       flags.push("status_WYGASLE");
     }
   }
   if (parsed.dataOd) {
-    const dataOd = new Date(parsed.dataOd);
+    const dataOd = dateUTC(parsed.dataOd);
     const todayDate = today || new Date();
     if (dataOd > todayDate) {
       flags.push("status_W_TRAKCIE");
