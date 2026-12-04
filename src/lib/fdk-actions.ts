@@ -293,6 +293,35 @@ export async function createForeignerAction(
   if (!parsed.success) return { ok: false, error: "validation" };
 
   const d = parsed.data;
+
+  // Dedup check: prevent creating duplicate profiles
+  // Match by: (nazwisko + imie after normalization) OR (nrPaszportu) OR (pesel)
+  const dupeConditions: Record<string, unknown>[] = [];
+  if (d.nazwisko && d.imie) {
+    dupeConditions.push({
+      nazwisko: { equals: d.nazwisko, mode: "insensitive" },
+      imie: { equals: d.imie, mode: "insensitive" },
+    });
+  }
+  if (d.nrPaszportu) {
+    dupeConditions.push({ nrPaszportu: d.nrPaszportu });
+  }
+  if (d.pesel) {
+    dupeConditions.push({ pesel: d.pesel });
+  }
+  if (dupeConditions.length > 0) {
+    const existing = await db.fdkForeigner.findFirst({
+      where: { OR: dupeConditions as never },
+      select: { id: true, imie: true, nazwisko: true, hidden: true },
+    });
+    if (existing) {
+      return {
+        ok: false,
+        error: `Profil ${existing.imie ?? ""} ${existing.nazwisko} (#${existing.id}) już istnieje${existing.hidden ? " (ukryty)" : ""}. Użyj istniejącego profilu zamiast tworzyć nowy.`,
+      };
+    }
+  }
+
   const foreigner = await db.fdkForeigner.create({
     data: {
       nazwisko: d.nazwisko,

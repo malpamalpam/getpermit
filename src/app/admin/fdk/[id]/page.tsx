@@ -689,22 +689,33 @@ export default async function FdkForeignerPage({
               // Build map: attachment filename → scraped document info (type + nr)
               // Use employment bases directly — match by sourceAttachmentId or by changelog
               const attachmentDocInfo = new Map<string, { typ: string; nr: string }>();
-              // Match from all scrape logs (dedicated query, no limit)
-              const allScrapeSources = [...foreigner.changeLogs.filter(l => l.field === "scrape"), ...scrapeLogs];
-              const seenFiles = new Set<string>();
-              for (const log of allScrapeSources) {
-                const val = log.newValue ?? "";
-                const m = val.match(/podstaw[eę]\s+#(\d+)\s+\(([^)]+)\)\s+z\s+pliku:\s+(.+)$/);
-                if (!m) continue;
-                const fn = m[3].trim();
-                if (seenFiles.has(fn)) continue;
-                seenFiles.add(fn);
-                const baseId = parseInt(m[1], 10);
-                const baseTyp = m[2];
-                const base = foreigner.employmentBases.find((b) => b.id === baseId);
-                const nr = base?.nrDecyzji || base?.nrOswiadczenia || base?.sygnatura || "";
-                // Show type badge even without nr; show nr if available
-                attachmentDocInfo.set(fn, { typ: baseTyp, nr });
+              // PRIMARY: Match from sourceAttachmentId on bases (always current type)
+              for (const base of foreigner.employmentBases) {
+                if (!base.sourceAttachmentId) continue;
+                const att = foreigner.attachments.find(a => a.id === base.sourceAttachmentId);
+                if (att && !attachmentDocInfo.has(att.nazwaPliku)) {
+                  attachmentDocInfo.set(att.nazwaPliku, {
+                    typ: base.typ,
+                    nr: base.nrDecyzji || base.nrOswiadczenia || base.sygnatura || "",
+                  });
+                }
+              }
+              // Also check residence bases
+              for (const rb of (foreigner.residenceBases ?? [])) {
+                if (!rb.sourceAttachmentId) continue;
+                const att = foreigner.attachments.find(a => a.id === rb.sourceAttachmentId);
+                if (att && !attachmentDocInfo.has(att.nazwaPliku)) {
+                  attachmentDocInfo.set(att.nazwaPliku, {
+                    typ: rb.typ,
+                    nr: rb.nrDecyzji || "",
+                  });
+                }
+              }
+              // FALLBACK: Use detectedType from attachment itself (from last scrape)
+              for (const att of foreigner.attachments) {
+                if (!attachmentDocInfo.has(att.nazwaPliku) && att.detectedType) {
+                  attachmentDocInfo.set(att.nazwaPliku, { typ: att.detectedType, nr: "" });
+                }
               }
 
               // Split attachments by folder (new 6-folder system)
@@ -713,6 +724,7 @@ export default async function FdkForeignerPage({
                 trc: "TRC",
                 oswiadczenie: "Oświadczenie",
                 zezwolenie: "Zezwolenie",
+                wspolpraca: "Współpraca",
                 dokumenty_rodziny: "Dokumenty członków rodziny",
                 inne_dokumenty: "Inne dokumenty",
               };
@@ -721,12 +733,13 @@ export default async function FdkForeignerPage({
                 trc: "border-indigo-200 bg-indigo-50/50",
                 oswiadczenie: "border-amber-200 bg-amber-50/50",
                 zezwolenie: "border-purple-200 bg-purple-50/50",
+                wspolpraca: "border-pink-200 bg-pink-50/50",
                 dokumenty_rodziny: "border-blue-200 bg-blue-50/50",
                 inne_dokumenty: "",
               };
 
               // Group by folder, preserving order
-              const folderOrder = ["wazne", "trc", "oswiadczenie", "zezwolenie", "dokumenty_rodziny", "inne_dokumenty"];
+              const folderOrder = ["wazne", "trc", "oswiadczenie", "zezwolenie", "wspolpraca", "dokumenty_rodziny", "inne_dokumenty"];
               const folderGroups = new Map<string, typeof foreigner.attachments>();
               for (const a of foreigner.attachments) {
                 const folder = a.folder ?? "inne_dokumenty";
