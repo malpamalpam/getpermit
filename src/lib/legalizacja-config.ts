@@ -71,6 +71,7 @@ export interface LegalizacjaConfig {
   fdk_identifiers: {
     names: string[];
     addresses: string[];
+    fullName: string;
     nip: string;
   };
   indefinite_types: string[];
