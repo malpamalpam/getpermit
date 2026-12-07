@@ -123,15 +123,17 @@ export function FdkEditForeignerForm({ foreigner }: { foreigner: ForeignerData }
                 </div>
               );
             }
-            const value =
-              raw instanceof Date
-                ? `${String(raw.getUTCDate()).padStart(2, "0")}.${String(raw.getUTCMonth() + 1).padStart(2, "0")}.${raw.getUTCFullYear()}`
-                : raw ?? null;
-            if (!value) return null;
+            const date = raw instanceof Date ? raw : (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}/.test(raw) ? new Date(raw) : null);
+            const value = date && !isNaN(date.getTime())
+              ? `${String(date.getUTCDate()).padStart(2, "0")}.${String(date.getUTCMonth() + 1).padStart(2, "0")}.${date.getUTCFullYear()}`
+              : (typeof raw === "string" ? raw : raw ?? null);
+            // Always show document identity fields (even when empty) so user can fill them
+            const ALWAYS_SHOW = new Set(["nrPaszportu", "paszportWaznyDo", "nrKartyPobytu", "nrDokumentuPodrozy", "dokumentPodrozyDo"]);
+            if (!value && !ALWAYS_SHOW.has(key)) return null;
             return (
               <div key={key} className="flex justify-between gap-4">
                 <dt className="text-primary/60">{label}</dt>
-                <dd className="text-right font-medium text-primary">{String(value)}</dd>
+                <dd className={`text-right font-medium ${value ? "text-primary" : "text-primary/30"}`}>{value ? String(value) : "—"}</dd>
               </div>
             );
           })}

@@ -70,7 +70,22 @@ async function main() {
     }
   }
 
-  // 4. Restore if requested
+  // 4. Scan: ALL foreigners hidden without changelog entry
+  console.log("\n=== SCAN: Hidden without changelog entry ===");
+  const allHidden = await prisma.fdkForeigner.findMany({
+    where: { hidden: true },
+    select: { id: true, imie: true, nazwisko: true },
+  });
+  for (const h of allHidden) {
+    const hasLog = await prisma.fdkChangeLog.findFirst({
+      where: { foreignerId: h.id, field: "hidden" },
+    });
+    if (!hasLog) {
+      console.log(`  #${h.id} ${h.imie ?? ""} ${h.nazwisko} — hidden WITHOUT changelog entry`);
+    }
+  }
+
+  // 5. Restore if requested
   if (RESTORE && pona?.hidden) {
     console.log("\n=== RESTORING PONA #49 as active ===");
     await prisma.fdkForeigner.update({ where: { id: 49 }, data: { hidden: false } });

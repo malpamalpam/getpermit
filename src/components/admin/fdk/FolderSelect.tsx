@@ -9,6 +9,7 @@ const FOLDER_OPTIONS = [
   { value: "trc", label: "TRC" },
   { value: "oswiadczenie", label: "Oświadczenie" },
   { value: "zezwolenie", label: "Zezwolenie" },
+  { value: "wspolpraca", label: "Współpraca" },
   { value: "dokumenty_rodziny", label: "Dok. rodziny" },
   { value: "inne_dokumenty", label: "Inne dokumenty" },
 ] as const;

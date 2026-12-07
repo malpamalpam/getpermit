@@ -83,20 +83,30 @@ const INDEFINITE_TYPES = new Set([
 
 const STATUS_STYLES: Record<string, { label: string; cls: string }> = {
   AKTYWNE: { label: "Aktualna", cls: "bg-green-100 text-green-800" },
+  OCZEKUJACA: { label: "Oczekująca", cls: "bg-amber-50 text-amber-700 border border-amber-200" },
   WYGASLE: { label: "Wygasła", cls: "bg-red-100 text-red-800" },
   NIEAKTYWNE: { label: "Nieaktywna", cls: "bg-gray-100 text-gray-600" },
   UCHYLONE: { label: "Uchylona", cls: "bg-orange-100 text-orange-800" },
   UMORZONE: { label: "Umorzona", cls: "bg-gray-100 text-gray-600" },
+  BLEDNY_ODCZYT: { label: "Błędny odczyt", cls: "bg-gray-100 text-gray-400" },
   W_TRAKCIE: { label: "W trakcie", cls: "bg-amber-100 text-amber-800" },
   BRAK_DANYCH: { label: "Brak danych", cls: "bg-gray-100 text-gray-500" },
 };
 
-function fmt(d: Date | null | undefined): string {
+function fmt(d: Date | string | null | undefined): string {
   if (!d) return "—";
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  const month = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const year = d.getUTCFullYear();
+  const date = d instanceof Date ? d : new Date(d);
+  if (isNaN(date.getTime())) return "—";
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const year = date.getUTCFullYear();
   return `${day}.${month}.${year}`;
+}
+
+function safeDate(d: Date | string | null | undefined): Date | null {
+  if (!d) return null;
+  const date = d instanceof Date ? d : new Date(d);
+  return isNaN(date.getTime()) ? null : date;
 }
 
 /** Compute display status from dates — override DB status when dates are clear */
@@ -104,9 +114,19 @@ function computeDisplayStatus(rb: ResidenceBasisRow): { label: string; cls: stri
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
+  // Skip bad reads
+  if (rb.status === "BLEDNY_ODCZYT") return STATUS_STYLES.BLEDNY_ODCZYT;
+
   // Respect explicitly set terminal statuses
   if (rb.status === "UCHYLONE" || rb.status === "UMORZONE") {
     return STATUS_STYLES[rb.status];
+  }
+
+  // POBYT_NA_PRZEDLUZENIU without dataDo = pending procedure (oczekująca or aktualna)
+  if (rb.typ === "POBYT_NA_PRZEDLUZENIU") {
+    const dDo = safeDate(rb.dataDo);
+    if (dDo && dDo < today) return STATUS_STYLES.WYGASLE; // decision issued, closed
+    return STATUS_STYLES.OCZEKUJACA; // still pending
   }
 
   // Indefinite types without dataDo are active
@@ -115,11 +135,9 @@ function computeDisplayStatus(rb: ResidenceBasisRow): { label: string; cls: stri
   }
 
   // Date-based computation
-  if (rb.dataDo) {
-    const dDo = new Date(rb.dataDo.getFullYear(), rb.dataDo.getMonth(), rb.dataDo.getDate());
-    if (dDo >= today) {
-      return STATUS_STYLES.AKTYWNE;
-    }
+  const dDo = safeDate(rb.dataDo);
+  if (dDo) {
+    if (dDo >= today) return STATUS_STYLES.AKTYWNE;
     return STATUS_STYLES.WYGASLE;
   }
 
@@ -127,19 +145,20 @@ function computeDisplayStatus(rb: ResidenceBasisRow): { label: string; cls: stri
   return STATUS_STYLES[rb.status] ?? STATUS_STYLES.BRAK_DANYCH;
 }
 
-/** Sort: active first, then by dataDo descending (null = infinity) */
+const ACTIVE_LABELS = new Set(["Aktualna", "Oczekująca", "W trakcie"]);
+
+/** Sort: active/pending first, then by dataDo descending (null = infinity) */
 function sortBases(bases: ResidenceBasisRow[]): ResidenceBasisRow[] {
-  return [...bases].sort((a, b) => {
-    const aStatus = computeDisplayStatus(a);
-    const bStatus = computeDisplayStatus(b);
-    const aActive = aStatus.label === "Aktualna" ? 1 : 0;
-    const bActive = bStatus.label === "Aktualna" ? 1 : 0;
-    if (aActive !== bActive) return bActive - aActive;
-    // Then by dataDo descending (null = Infinity)
-    const aTime = a.dataDo ? a.dataDo.getTime() : Infinity;
-    const bTime = b.dataDo ? b.dataDo.getTime() : Infinity;
-    return bTime - aTime;
-  });
+  return [...bases]
+    .filter(b => b.status !== "BLEDNY_ODCZYT") // hide bad reads entirely
+    .sort((a, b) => {
+      const aActive = ACTIVE_LABELS.has(computeDisplayStatus(a).label) ? 1 : 0;
+      const bActive = ACTIVE_LABELS.has(computeDisplayStatus(b).label) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aTime = safeDate(a.dataDo)?.getTime() ?? Infinity;
+      const bTime = safeDate(b.dataDo)?.getTime() ?? Infinity;
+      return bTime - aTime;
+    });
 }
 
 // ============================================================================
@@ -151,15 +170,9 @@ export function ResidenceBasesTab({ foreigner, residenceBases }: Props) {
 
   const sorted = sortBases(residenceBases);
 
-  // Split into active and historical
-  const active = sorted.filter((rb) => {
-    const s = computeDisplayStatus(rb);
-    return s.label === "Aktualna" || s.label === "W trakcie";
-  });
-  const historical = sorted.filter((rb) => {
-    const s = computeDisplayStatus(rb);
-    return s.label !== "Aktualna" && s.label !== "W trakcie";
-  });
+  // Split into active/pending and historical
+  const active = sorted.filter((rb) => ACTIVE_LABELS.has(computeDisplayStatus(rb).label));
+  const historical = sorted.filter((rb) => !ACTIVE_LABELS.has(computeDisplayStatus(rb).label));
 
   // Build legacy cards for UPO and Ochrona UKR (not yet in residence_bases table)
   const legacyCards: { type: string; period: string; details: string; status: { label: string; cls: string }; isLegacy: true; legacyType: "upo" | "ochrona_ukr" }[] = [];

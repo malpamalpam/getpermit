@@ -71,6 +71,16 @@ const TYPE_BADGES: Record<string, { label: string; cls: string }> = {
   DOSTEP_DYPLOM_PL: { label: "OD absolwent", cls: "bg-emerald-100 text-emerald-800" },
   OD_ABSOLWENT: { label: "OD absolwent", cls: "bg-emerald-100 text-emerald-800" },
   OD_UK_WYSTAPIENIE: { label: "OD UK", cls: "bg-emerald-100 text-emerald-800" },
+  OD_CZLONEK_RODZINY: { label: "OD rodzina", cls: "bg-emerald-100 text-emerald-800" },
+  OD_MALZONEK_PL: { label: "OD małżonek PL", cls: "bg-emerald-100 text-emerald-800" },
+  OD_BLUE_CARD: { label: "OD Blue Card", cls: "bg-emerald-100 text-emerald-800" },
+  OD_HUMANITARNE: { label: "OD humanitarne", cls: "bg-emerald-100 text-emerald-800" },
+  TRC_INNY_PRACODAWCA: { label: "TRC — inny pracodawca", cls: "bg-yellow-100 text-yellow-800" },
+  TRC_INNE_OKOLICZNOSCI: { label: "TRC — inne okoliczności", cls: "bg-yellow-100 text-yellow-800" },
+  BLEDNY_ODCZYT: { label: "Błędny odczyt", cls: "bg-gray-100 text-gray-400" },
+  STATUS_UCHODZCY: { label: "Status uchodźcy", cls: "bg-emerald-100 text-emerald-800" },
+  POBYT_STALY: { label: "Pobyt stały", cls: "bg-emerald-100 text-emerald-800" },
+  REZYDENT_UE: { label: "Rezydent UE", cls: "bg-emerald-100 text-emerald-800" },
 };
 
 

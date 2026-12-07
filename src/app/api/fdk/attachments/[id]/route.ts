@@ -621,18 +621,12 @@ export async function GET(
       },
     });
 
-    // For residence permits (TRC/Blue Card): update decyzjaPobytowaDo + deactivate previous active permits
+    // For residence permits: deactivate previous active permits (but do NOT auto-set decyzjaPobytowaDo —
+    // that legacy field should only be set manually or from actual card data, not from parsed document dates
+    // which may come from visa, zał. nr 1, or employment dates).
     const isResidencePermit = docType === "KARTA_POBYTU" || docType === "BLUE_CARD" || docType.startsWith("TRC_")
       || ["POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "ZGODA_HUMANITARNA", "OBYWATEL_UE", "UMOWA_WYSTAPIENIA", "WIZA", "RUCH_BEZWIZOWY", "POBYT_NA_PRZEDLUZENIU", "PESEL_UKR", "POBYT_CUKR"].includes(docType as string);
-    if (isResidencePermit && parsed.dataDo) {
-      const dataDo = dateUTC(parsed.dataDo)!;
-      if (!foreigner.decyzjaPobytowaDo || dataDo > foreigner.decyzjaPobytowaDo) {
-        await db.fdkForeigner.update({
-          where: { id: attachment.foreignerId },
-          data: { decyzjaPobytowaDo: dataDo },
-        });
-      }
-      // Deactivate other active residence permits — only one can be active
+    if (isResidencePermit) {
       await deactivatePreviousResidencePermits(attachment.foreignerId, baseId, changedBy);
     }
 

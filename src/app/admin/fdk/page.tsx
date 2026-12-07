@@ -6,7 +6,7 @@ import Link from "next/link";
 import { Search, ChevronLeft, ChevronRight, Users, Paperclip, Download } from "lucide-react";
 import { DeleteForeignerButton } from "@/components/admin/fdk/DeleteForeignerButton";
 import { AddForeignerButton } from "@/components/admin/fdk/AddForeignerButton";
-import { withComputedStatuses, computeResidenceStatus, getCurrentEmploymentBasis, type ResidenceStatus } from "@/lib/fdk-queries";
+import { withComputedStatuses, computeResidenceStatus, computeResidenceStatusDetailed, getCurrentEmploymentBasis, type ResidenceStatus } from "@/lib/fdk-queries";
 
 export const metadata = { robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
@@ -132,7 +132,7 @@ export default async function FdkPage({
         where: where as never,
         include: {
           employmentBases: { orderBy: [{ status: "asc" }, { dataDo: "desc" }] },
-          residenceBases: { select: { typ: true, status: true, dataOd: true, dataDo: true } },
+          residenceBases: { select: { typ: true, status: true, dataOd: true, dataDo: true, nrDecyzji: true, sygnatura: true, uwagi: true } },
           _count: { select: { attachments: true } },
         },
         orderBy: { nazwisko: "asc" },
@@ -141,7 +141,7 @@ export default async function FdkPage({
         where: where as never,
         include: {
           employmentBases: { orderBy: [{ status: "asc" }, { dataDo: "desc" }] },
-          residenceBases: { select: { typ: true, status: true, dataOd: true, dataDo: true } },
+          residenceBases: { select: { typ: true, status: true, dataOd: true, dataDo: true, nrDecyzji: true, sygnatura: true, uwagi: true } },
           _count: { select: { attachments: true } },
         },
         orderBy: { nazwisko: "asc" },
@@ -361,12 +361,12 @@ export default async function FdkPage({
             </thead>
             <tbody className="divide-y divide-primary/5">
               {foreigners.map((f, idx) => {
-                // Use the same "best" basis for all columns (type, status, date)
                 const bestBase = getCurrentEmploymentBasis(f.employmentBases);
-                const latestDate = bestBase?.dataDo ?? null;
+                const isArt108 = bestBase && (bestBase as Record<string, unknown>)._extendedByArt108 === true;
 
-                let rs: ResidenceStatus = "brak";
-                try { rs = computeResidenceStatus(f); } catch { /* fallback */ }
+                let rd = { status: "brak" as ResidenceStatus, activeBasis: undefined as { dataDo: Date | string | null; isIndefinite: boolean } | undefined, employmentContinues: false, filedInTime: false, pendingProcedure: undefined as { sygnatura?: string | null } | undefined };
+                try { rd = computeResidenceStatusDetailed(f) as typeof rd; } catch { /* fallback */ }
+                const rs = rd.status;
                 const resBadge = RESIDENCE_BADGES[rs];
 
                 return (
@@ -381,23 +381,23 @@ export default async function FdkPage({
                     <td className="px-4 py-3 text-primary/70">{f.imie}</td>
                     <td className="px-4 py-3">
                       {(() => {
-                        const best = getCurrentEmploymentBasis(f.employmentBases);
-                        if (!best) {
+                        if (!bestBase) {
+                          // Art. 108: employment continues even without active basis
+                          if (rd.employmentContinues) {
+                            return <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700">art. 108</span>;
+                          }
                           return <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">Brak</span>;
                         }
-                        const badge = TYPE_BADGES[best.typ];
-                        const activeBases = f.employmentBases.filter(
-                          (b) => b.status === "AKTYWNE" || b.status === "W_TRAKCIE"
-                        );
+                        const badge = TYPE_BADGES[bestBase.typ];
                         return (
                           <span className="inline-flex items-center gap-1">
                             <span
                               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge?.cls ?? "bg-gray-100 text-gray-600"}`}
-                              title={activeBases.map((b) => TYPE_BADGES[b.typ]?.label ?? b.typ).join(", ")}
                             >
-                              {badge?.label ?? best.typ}
+                              {badge?.label ?? bestBase.typ}
                             </span>
-                            {best.status === "NIEAKTYWNE" && best.dataZakPracy && (
+                            {isArt108 && <span className="inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">108</span>}
+                            {bestBase.status === "NIEAKTYWNE" && bestBase.dataZakPracy && (
                               <span className="inline-flex items-center rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
                                 Zakończył
                               </span>
@@ -407,7 +407,7 @@ export default async function FdkPage({
                       })()}
                     </td>
                     <td className="px-4 py-3 text-primary/70">
-                      {fmtDateSafe(latestDate)}
+                      {isArt108 || rd.employmentContinues ? "do decyzji" : fmtDateSafe(bestBase?.dataDo ?? null)}
                     </td>
                     <td className="px-4 py-3">
                       <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${resBadge.cls}`}>
@@ -416,13 +416,10 @@ export default async function FdkPage({
                     </td>
                     <td className="px-4 py-3 text-primary/70">
                       {(() => {
-                        const INDEF = new Set(["POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "OBYWATEL_UE"]);
-                        const hasIndefinite = (f as { residenceBases?: { typ: string; status: string; dataOd: Date | string | null }[] }).residenceBases?.some(
-                          (rb) => INDEF.has(rb.typ) && rb.status !== "BLEDNY_ODCZYT" && safeDateObj(rb.dataOd) && safeDateObj(rb.dataOd)! <= new Date()
-                        );
-                        if (hasIndefinite) return "bezterminowo";
-                        const pobytDate = f.decyzjaPobytowaDo ?? f.wizaDo ?? null;
-                        return fmtDateSafe(pobytDate);
+                        if (rd.activeBasis?.isIndefinite) return "bezterminowo";
+                        if (rd.activeBasis?.dataDo) return fmtDateSafe(rd.activeBasis.dataDo);
+                        if (rd.employmentContinues || rd.filedInTime) return "do decyzji";
+                        return "—";
                       })()}
                     </td>
                     <td className="px-4 py-3 text-center text-primary/40">

@@ -366,11 +366,22 @@ export async function updateForeignerAction(
 
   const d = parsed.data;
   // Title-case names from MRZ/card (ALL CAPS → Title Case)
+  // Preserves name prefixes: El, Al, Mc, Mac, O', De, Van, Von, Ben, Bin, Abu
+  const NAME_PREFIXES = new Set(["el", "al", "mc", "mac", "de", "van", "von", "da", "di", "la", "le", "ben", "bin", "abu"]);
   const titleCase = (s: string | null | undefined) => {
     if (!s) return s;
     const alpha = s.replace(/[^a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g, "");
     if (alpha.length >= 2 && alpha === alpha.toUpperCase()) {
-      return s.replace(/\b\w+/g, w => w.length <= 2 ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+      return s.replace(/\b\w+/g, (w, offset) => {
+        const lower = w.toLowerCase();
+        // Mc/Mac + next word: McShane, McDonald
+        if (lower === "mc" || lower === "mac") return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+        // O' prefix: handled naturally by word boundary
+        // Known lowercase prefixes (only when NOT first word)
+        if (offset > 0 && NAME_PREFIXES.has(lower)) return lower;
+        // First word or non-prefix: Title Case
+        return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+      });
     }
     return s;
   };
