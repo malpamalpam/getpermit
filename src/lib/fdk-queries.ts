@@ -9,56 +9,47 @@ import { db } from "@/lib/db";
 export type FdkResult = { ok: true } | { ok: false; error: string };
 
 /**
+ * Safely normalize a date value that might be a Date object or a string (from @db.Date).
+ * Returns a Date at start of day (local) or null.
+ */
+function toDay(d: Date | string | null | undefined): Date | null {
+  if (!d) return null;
+  const date = d instanceof Date ? d : new Date(d);
+  if (isNaN(date.getTime())) return null;
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+/**
  * Compute document status from dates.
  * Manual overrides (UCHYLONE, UMORZONE) are preserved.
  * Everything else is derived from dataOd / dataDo / dataZakPracy relative to today.
  */
 export function computeStatus(base: {
   status: string;
-  dataOd: Date | null;
-  dataDo: Date | null;
-  dataZakPracy?: Date | null;
+  dataOd: Date | string | null;
+  dataDo: Date | string | null;
+  dataZakPracy?: Date | string | null;
 }): string {
   // Preserve only true terminal statuses (administrative decisions, not scraper artifacts)
-  if (base.status === "UCHYLONE" || base.status === "UMORZONE") {
+  if (base.status === "UCHYLONE" || base.status === "UMORZONE" || base.status === "BLEDNY_ODCZYT") {
     return base.status;
   }
 
   const now = new Date();
-  // Normalize to start of day for fair comparison
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
   // If dataZakPracy exists and is in the past → NIEAKTYWNE (work ended)
-  if (base.dataZakPracy) {
-    const zakPracy = new Date(base.dataZakPracy.getFullYear(), base.dataZakPracy.getMonth(), base.dataZakPracy.getDate());
-    if (zakPracy <= today) {
-      return "NIEAKTYWNE";
-    }
+  const zakPracy = toDay(base.dataZakPracy);
+  if (zakPracy && zakPracy <= today) {
+    return "NIEAKTYWNE";
   }
 
-  const dataOd = base.dataOd
-    ? new Date(base.dataOd.getFullYear(), base.dataOd.getMonth(), base.dataOd.getDate())
-    : null;
-  const dataDo = base.dataDo
-    ? new Date(base.dataDo.getFullYear(), base.dataDo.getMonth(), base.dataDo.getDate())
-    : null;
+  const dataOd = toDay(base.dataOd);
+  const dataDo = toDay(base.dataDo);
 
-  // If dataDo exists and is in the past → expired
-  if (dataDo && dataDo < today) {
-    return "WYGASLE";
-  }
-
-  // If dataOd exists and is today or past, and dataDo is null or future → active
-  if (dataOd && dataOd <= today && (!dataDo || dataDo >= today)) {
-    return "AKTYWNE";
-  }
-
-  // If dataOd exists and is in the future → in progress (pending start)
-  if (dataOd && dataOd > today) {
-    return "W_TRAKCIE";
-  }
-
-  // No dates at all
+  if (dataDo && dataDo < today) return "WYGASLE";
+  if (dataOd && dataOd <= today && (!dataDo || dataDo >= today)) return "AKTYWNE";
+  if (dataOd && dataOd > today) return "W_TRAKCIE";
   return "BRAK_DANYCH";
 }
 
@@ -130,19 +121,21 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
   ]);
 
   // Art. 108: Check if there's an active/pending POBYT_NA_PRZEDLUZENIU (stempel/UPO)
-  // If so, the previous TRC/WP bases continue despite dataDo passing.
+  // If so, the previous TRC/WP bases continue IF filed in time (dataOd ≤ basis.dataDo).
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const allBases = [...bases, ...(residenceBases ?? [])];
-  const hasPendingApplication = allBases.some(
+  const pendingApplications = allBases.filter(
     (b) => b.typ === "POBYT_NA_PRZEDLUZENIU" && b.dataOd &&
-      new Date(b.dataOd.getFullYear(), b.dataOd.getMonth(), b.dataOd.getDate()) <= today
+      (toDay(b.dataOd)?.getTime() ?? Infinity) <= today.getTime() &&
+      (!b.dataDo || (toDay(b.dataDo)?.getTime() ?? 0) >= today.getTime())
   );
+  const hasPendingApplication = pendingApplications.length > 0;
 
   // Step 1: Compute raw date-based status for all bases
   const computed = bases.map((b) => {
-    // Preserve terminal statuses: UCHYLONE, UMORZONE
-    if (b.status === "UCHYLONE" || b.status === "UMORZONE") {
+    // Preserve terminal statuses: UCHYLONE, UMORZONE, BLEDNY_ODCZYT
+    if (b.status === "UCHYLONE" || b.status === "UMORZONE" || b.status === "BLEDNY_ODCZYT") {
       return { ...b };
     }
     // For UA notifications: computed by enforceNewestUaOnly below
@@ -152,11 +145,25 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
     // ALL other types: compute from dates (ignore DB NIEAKTYWNE — it may be stale from scraper)
     const rawStatus = computeStatus(b) as typeof b.status;
 
-    // Art. 108: if WYGASLE but pending application exists, keep AKTYWNE
-    // (only for TRC types and work permits, NOT for POBYT_NA_PRZEDLUZENIU itself)
+    // Art. 108: if WYGASLE but pending application filed IN TIME, keep AKTYWNE.
+    // "Filed in time" = application dataOd ≤ basis dataDo (filed before expiry).
+    // Applies to: TRC types, work permits (zezwolenie/oświadczenie), AND
+    // swobodny dostęp types (OD_*) — e.g. OD_CZLONEK_RODZINY for family reunion.
+    // NOT for POBYT_NA_PRZEDLUZENIU itself.
     if (rawStatus === "WYGASLE" && hasPendingApplication && b.typ !== "POBYT_NA_PRZEDLUZENIU") {
-      const isExtendableType = (b.typ && (TRC_TYPES.has(b.typ) || ABSORBABLE_TYPES.has(b.typ)));
-      if (isExtendableType) {
+      const isExtendableType = b.typ && (
+        TRC_TYPES.has(b.typ) ||
+        ABSORBABLE_TYPES.has(b.typ) ||
+        b.typ.startsWith("OD_") ||
+        b.typ.startsWith("DOSTEP_")
+      );
+      // Check filedInTime: at least one pending application was filed before this basis expired
+      const bDo = toDay(b.dataDo);
+      const filedInTime = isExtendableType && bDo && pendingApplications.some(pa => {
+        const paOd = toDay(pa.dataOd);
+        return paOd && paOd <= bDo;
+      });
+      if (filedInTime) {
         return { ...b, status: "AKTYWNE" as typeof b.status, _extendedByArt108: true } as T & { _extendedByArt108?: boolean };
       }
     }
@@ -182,11 +189,14 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
     for (const b of computed) {
       if (!b.typ || !ABSORBABLE_TYPES.has(b.typ) || b.status !== "AKTYWNE") continue;
       const absorbingTrc = activeTrc.find((trc) => {
-        if (!trc.dataOd || !b.dataDo) return false;
+        const trcOd = toDay(trc.dataOd);
+        const bEnd = toDay(b.dataDo);
+        if (!trcOd || !bEnd) return false;
         // Condition 1: Date overlap — TRC started before or when employment ends
-        if (trc.dataOd.getTime() > b.dataDo.getTime()) return false;
+        if (trcOd.getTime() > bEnd.getTime()) return false;
         // Condition 2: TRC started no earlier than employment started (TRC is a continuation/upgrade)
-        if (b.dataOd && trc.dataOd.getTime() < b.dataOd.getTime()) return false;
+        const bStart = toDay(b.dataOd);
+        if (bStart && trcOd.getTime() < bStart.getTime()) return false;
 
         // Condition 3: Same employer (Jaccard ≥ 0.5 on normalized firma, skip if either null)
         const trcFirma = normalizeFirmaForMatch(trc.firma);
@@ -217,7 +227,8 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
       if (absorbingTrc) {
         const label = TYPE_LABELS[absorbingTrc.typ ?? ""] ?? absorbingTrc.typ;
         const nr = (absorbingTrc as { nrDecyzji?: string | null }).nrDecyzji ?? "";
-        const od = absorbingTrc.dataOd?.toISOString().slice(0, 10).split("-").reverse().join(".") ?? "";
+        const odDate = toDay(absorbingTrc.dataOd);
+        const od = odDate ? `${String(odDate.getDate()).padStart(2, "0")}.${String(odDate.getMonth() + 1).padStart(2, "0")}.${odDate.getFullYear()}` : "";
         (b as Record<string, unknown>).status = "NIEAKTYWNE";
         (b as Record<string, unknown>)._absorbedBy = `Wchłonięte przez ${label}${nr ? ` (${nr})` : ""} od ${od}`;
       }
@@ -236,8 +247,8 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
     }
     for (const [, group] of byContract) {
       group.sort((a, b) => {
-        const aDate = a.dataOd ?? a.dataDo ?? new Date(0);
-        const bDate = b.dataOd ?? b.dataDo ?? new Date(0);
+        const aDate = toDay(a.dataOd) ?? toDay(a.dataDo) ?? new Date(0);
+        const bDate = toDay(b.dataOd) ?? toDay(b.dataDo) ?? new Date(0);
         return bDate.getTime() - aDate.getTime();
       });
       for (let i = 1; i < group.length; i++) {
@@ -253,8 +264,8 @@ export function withComputedStatuses<T extends { id?: number; typ?: string; stat
   );
   if (activeResidence.length > 1) {
     activeResidence.sort((a, b) => {
-      const aDate = a.dataDo ?? a.dataOd ?? new Date(0);
-      const bDate = b.dataDo ?? b.dataOd ?? new Date(0);
+      const aDate = toDay(a.dataDo) ?? toDay(a.dataOd) ?? new Date(0);
+      const bDate = toDay(b.dataDo) ?? toDay(b.dataOd) ?? new Date(0);
       return bDate.getTime() - aDate.getTime();
     });
     for (let i = 1; i < activeResidence.length; i++) {
@@ -454,7 +465,7 @@ export function getCurrentEmploymentBasis<
     const ha = EMPLOYMENT_HIERARCHY[best.typ] ?? 0;
     if (hb !== ha) return hb > ha ? b : best;
     // Tie-break: latest dataDo
-    return (b.dataDo?.getTime() ?? 0) > (best.dataDo?.getTime() ?? 0) ? b : best;
+    return (toDay(b.dataDo)?.getTime() ?? 0) > (toDay(best.dataDo)?.getTime() ?? 0) ? b : best;
   });
 }
 
@@ -464,14 +475,30 @@ export function getCurrentEmploymentBasis<
  */
 export type ResidenceStatus = "aktualna" | "aktualna_z_procedura" | "wygasla" | "w_procedurze" | "brak";
 
+export const INDEFINITE_RES_TYPES = new Set([
+  "POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "OBYWATEL_UE",
+]);
+
+/** Rich residence status with details for UI rendering. */
+export interface ResidenceStatusDetails {
+  status: ResidenceStatus;
+  /** The primary (active/best) residence basis, if any */
+  activeBasis?: { typ: string; dataDo: Date | null; nrDecyzji?: string | null; isIndefinite: boolean };
+  /** Pending procedure (W procedurze), if any */
+  pendingProcedure?: { dataOd: Date | null; sygnatura?: string | null; uwagi?: string | null };
+  /** True if pending procedure was filed in time (art. 108) → work continues */
+  filedInTime: boolean;
+  /** True if employment from previous permit continues (art. 108) */
+  employmentContinues: boolean;
+}
+
 /**
- * Compute residence basis status for a foreigner.
- * Logic mirrors the profile "Podstawy pobytowe" section.
+ * Compute residence basis status for a foreigner — single source of truth.
  *
- * Priority: active residence document > "w procedurze" (UPO).
- * When foreigner has BOTH a valid karta/wiza AND a pending UPO,
- * return "aktualna_z_procedura" — valid doc is primary, procedure is secondary info.
- * "w_procedurze" only when the existing document has expired.
+ * Rules:
+ * (a) While previous permit is valid → it is the current basis; "W procedurze" is pending (not current).
+ * (b) Application filed in time (dataOd of procedure ≤ dataDo of previous permit) →
+ *     after permit expires, both residence and work continue until new decision.
  */
 export function computeResidenceStatus(foreigner: {
   decyzjaPobytowaDo: Date | null;
@@ -479,54 +506,119 @@ export function computeResidenceStatus(foreigner: {
   upoDoreczone: Date | null;
   ochronaCzasowaUkr: boolean | null;
   employmentBases: { typ: string; status: string }[];
-  residenceBases?: { typ: string; status: string; dataOd: Date | null; dataDo: Date | null }[];
+  residenceBases?: { typ: string; status: string; dataOd: Date | null; dataDo: Date | null; nrDecyzji?: string | null; sygnatura?: string | null; uwagi?: string | null }[];
 }): ResidenceStatus {
+  return computeResidenceStatusDetailed(foreigner).status;
+}
+
+export function computeResidenceStatusDetailed(foreigner: {
+  decyzjaPobytowaDo: Date | null;
+  wizaDo: Date | null;
+  upoDoreczone: Date | null;
+  ochronaCzasowaUkr: boolean | null;
+  employmentBases: { typ: string; status: string }[];
+  residenceBases?: { typ: string; status: string; dataOd: Date | null; dataDo: Date | null; nrDecyzji?: string | null; sygnatura?: string | null; uwagi?: string | null }[];
+}): ResidenceStatusDetails {
   const now = new Date();
-
-  // Check v2 residence bases for active/indefinite permits
-  const INDEFINITE_RES_TYPES = new Set([
-    "POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "OBYWATEL_UE",
-  ]);
   const residenceBases = foreigner.residenceBases ?? [];
-  const hasActiveResidenceBasis = residenceBases.some((rb) => {
-    // Indefinite types: active if dataOd is in the past, regardless of dataDo
-    if (INDEFINITE_RES_TYPES.has(rb.typ) && rb.dataOd && rb.dataOd <= now) return true;
-    // Terminal types: active if dataDo in the future
-    if (rb.dataDo && rb.dataDo >= now && rb.dataOd && rb.dataOd <= now) return true;
-    return false;
+
+  // Find the best active residence basis (excluding W procedurze)
+  const substantiveBases = residenceBases.filter(rb => rb.typ !== "POBYT_NA_PRZEDLUZENIU");
+  let activeBasis: ResidenceStatusDetails["activeBasis"] | undefined;
+
+  for (const rb of substantiveBases) {
+    if (rb.status === "BLEDNY_ODCZYT") continue; // skip bad reads
+    const isIndefinite = INDEFINITE_RES_TYPES.has(rb.typ);
+    const rbOd = toDay(rb.dataOd);
+    const rbDo = toDay(rb.dataDo);
+    const isActive = isIndefinite
+      ? (rbOd && rbOd <= now)
+      : (rbDo && rbDo >= now && rbOd && rbOd <= now);
+    if (isActive) {
+      if (!activeBasis || isIndefinite || (rbDo && activeBasis.dataDo && rbDo > activeBasis.dataDo)) {
+        activeBasis = { typ: rb.typ, dataDo: rb.dataDo, nrDecyzji: rb.nrDecyzji, isIndefinite };
+      }
+    }
+  }
+
+  // Also check legacy fields
+  if (!activeBasis) {
+    const kpDo = toDay(foreigner.decyzjaPobytowaDo);
+    const wizDo = toDay(foreigner.wizaDo);
+    if (kpDo && kpDo >= now) {
+      activeBasis = { typ: "TRC", dataDo: foreigner.decyzjaPobytowaDo, isIndefinite: false };
+    } else if (wizDo && wizDo >= now) {
+      activeBasis = { typ: "WIZA", dataDo: foreigner.wizaDo, isIndefinite: false };
+    } else if (foreigner.ochronaCzasowaUkr) {
+      activeBasis = { typ: "PESEL_UKR", dataDo: null, isIndefinite: false };
+    } else if (foreigner.employmentBases.some(b => (b.typ === "DOSTEP_UE" || b.typ === "OD_UE") && b.status === "AKTYWNE")) {
+      activeBasis = { typ: "OBYWATEL_UE", dataDo: null, isIndefinite: true };
+    }
+  }
+
+  // Find pending procedure (W procedurze / POBYT_NA_PRZEDLUZENIU)
+  // Procedure is pending if: dataOd ≤ now AND (dataDo is null OR dataDo ≥ now)
+  // If dataDo is in the past → decision was issued, procedure is closed.
+  const procedureBasis = residenceBases.find(rb => {
+    if (rb.typ !== "POBYT_NA_PRZEDLUZENIU") return false;
+    const od = toDay(rb.dataOd);
+    const doDt = toDay(rb.dataDo);
+    return od && od <= now && (!doDt || doDt >= now);
   });
-  const hasPendingProcedure = residenceBases.some(
-    (rb) => rb.typ === "POBYT_NA_PRZEDLUZENIU" && rb.dataOd && rb.dataOd <= now
-  );
+  const hasUpo = !!foreigner.upoDoreczone || !!procedureBasis;
+  const pendingProcedure = procedureBasis
+    ? { dataOd: procedureBasis.dataOd, sygnatura: procedureBasis.sygnatura ?? procedureBasis.nrDecyzji, uwagi: procedureBasis.uwagi }
+    : foreigner.upoDoreczone
+      ? { dataOd: foreigner.upoDoreczone, sygnatura: null, uwagi: null }
+      : undefined;
 
-  const kpActive = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo >= now;
-  const wizaActive = foreigner.wizaDo && foreigner.wizaDo >= now;
-  const hasUpo = !!foreigner.upoDoreczone || hasPendingProcedure;
-  const hasOchronaUkr = !!foreigner.ochronaCzasowaUkr;
-  const isEuCitizen = foreigner.employmentBases.some(
-    (b) => b.typ === "DOSTEP_UE" && b.status === "AKTYWNE"
-  );
+  // Art. 108: Was the application filed in time?
+  let filedInTime = false;
+  if (pendingProcedure?.dataOd) {
+    const procOd = toDay(pendingProcedure.dataOd);
+    const expiredBases = substantiveBases
+      .filter(rb => {
+        const d = toDay(rb.dataDo);
+        return d && d < now && !INDEFINITE_RES_TYPES.has(rb.typ);
+      })
+      .sort((a, b) => (toDay(b.dataDo)?.getTime() ?? 0) - (toDay(a.dataDo)?.getTime() ?? 0));
+    const lastExpired = expiredBases[0];
+    if (procOd && lastExpired) {
+      const lastDo = toDay(lastExpired.dataDo);
+      if (lastDo) filedInTime = procOd <= lastDo;
+    }
+    if (!filedInTime && foreigner.decyzjaPobytowaDo && procOd) {
+      const kpDo = toDay(foreigner.decyzjaPobytowaDo);
+      if (kpDo) filedInTime = procOd <= kpDo;
+    }
+  }
 
-  const hasActiveDoc = kpActive || wizaActive || hasOchronaUkr || isEuCitizen || hasActiveResidenceBasis;
+  const employmentContinues = !activeBasis && hasUpo && filedInTime;
 
-  // Active document + pending procedure → active is primary
-  if (hasActiveDoc && hasUpo) return "aktualna_z_procedura";
+  // Determine status
+  if (activeBasis && hasUpo) {
+    return { status: "aktualna_z_procedura", activeBasis, pendingProcedure, filedInTime, employmentContinues: false };
+  }
+  if (activeBasis) {
+    return { status: "aktualna", activeBasis, pendingProcedure: undefined, filedInTime: false, employmentContinues: false };
+  }
+  if (hasUpo && filedInTime) {
+    // Filed in time → residence and work continue; show as "w_procedurze" but employment stays active
+    return { status: "w_procedurze", activeBasis: undefined, pendingProcedure, filedInTime: true, employmentContinues: true };
+  }
+  if (hasUpo) {
+    return { status: "w_procedurze", activeBasis: undefined, pendingProcedure, filedInTime: false, employmentContinues: false };
+  }
 
-  // Active document, no procedure
-  if (hasActiveDoc) return "aktualna";
+  // Check expired
+  const hasExpired = substantiveBases.some(rb => { const d = toDay(rb.dataDo); return d && d < now && !INDEFINITE_RES_TYPES.has(rb.typ); })
+    || (toDay(foreigner.decyzjaPobytowaDo)?.getTime() ?? Infinity) < now.getTime()
+    || (toDay(foreigner.wizaDo)?.getTime() ?? Infinity) < now.getTime();
+  if (hasExpired) {
+    return { status: "wygasla", activeBasis: undefined, pendingProcedure: undefined, filedInTime: false, employmentContinues: false };
+  }
 
-  // No active document but procedure pending → procedure is primary
-  if (hasUpo) return "w_procedurze";
-
-  // Expired — had something but it's past
-  const kpExpired = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo < now;
-  const wizaExpired = foreigner.wizaDo && foreigner.wizaDo < now;
-  const hasExpiredResidence = residenceBases.some(
-    (rb) => rb.dataDo && rb.dataDo < now && !INDEFINITE_RES_TYPES.has(rb.typ)
-  );
-  if (kpExpired || wizaExpired || hasExpiredResidence) return "wygasla";
-
-  return "brak";
+  return { status: "brak", activeBasis: undefined, pendingProcedure: undefined, filedInTime: false, employmentContinues: false };
 }
 
 /**

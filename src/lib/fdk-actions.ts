@@ -67,6 +67,9 @@ const foreignerSchema = z.object({
   nrPaszportu: z.string().trim().max(50).optional().or(z.literal("")),
   paszportWaznyOd: z.string().optional().or(z.literal("")),
   paszportWaznyDo: z.string().optional().or(z.literal("")),
+  nrKartyPobytu: z.string().trim().max(20).optional().or(z.literal("")),
+  nrDokumentuPodrozy: z.string().trim().max(20).optional().or(z.literal("")),
+  dokumentPodrozyDo: z.string().optional().or(z.literal("")),
   adresPl: z.string().trim().optional().or(z.literal("")),
   telefon: z.string().trim().max(50).optional().or(z.literal("")),
   email: z.string().trim().max(255).optional().or(z.literal("")),
@@ -362,9 +365,18 @@ export async function updateForeignerAction(
   if (!oldForeigner) return { ok: false, error: "not_found" };
 
   const d = parsed.data;
+  // Title-case names from MRZ/card (ALL CAPS → Title Case)
+  const titleCase = (s: string | null | undefined) => {
+    if (!s) return s;
+    const alpha = s.replace(/[^a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g, "");
+    if (alpha.length >= 2 && alpha === alpha.toUpperCase()) {
+      return s.replace(/\b\w+/g, w => w.length <= 2 ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+    }
+    return s;
+  };
   const newData = {
-    nazwisko: d.nazwisko,
-    imie: d.imie || null,
+    nazwisko: titleCase(d.nazwisko) ?? d.nazwisko,
+    imie: titleCase(d.imie) || null,
     dataUrodzenia: toDate(d.dataUrodzenia),
     miejsceUrodzenia: d.miejsceUrodzenia || null,
     obywatelstwo: d.obywatelstwo || null,
@@ -373,6 +385,9 @@ export async function updateForeignerAction(
     nrPaszportu: d.nrPaszportu || null,
     paszportWaznyOd: toDate(d.paszportWaznyOd),
     paszportWaznyDo: toDate(d.paszportWaznyDo),
+    nrKartyPobytu: d.nrKartyPobytu || null,
+    nrDokumentuPodrozy: d.nrDokumentuPodrozy || null,
+    dokumentPodrozyDo: toDate(d.dokumentPodrozyDo),
     adresPl: d.adresPl || null,
     telefon: d.telefon || null,
     email: d.email || null,

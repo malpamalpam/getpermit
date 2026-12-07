@@ -13,6 +13,20 @@ export const dynamic = "force-dynamic";
 
 const VALID_PER_PAGE = [50, 100, 200];
 
+/** Safely format a date that might be Date or string (from @db.Date). */
+function fmtDateSafe(d: Date | string | null | undefined): string {
+  if (!d) return "—";
+  const date = d instanceof Date ? d : new Date(d);
+  if (isNaN(date.getTime())) return "—";
+  return `${String(date.getUTCDate()).padStart(2, "0")}.${String(date.getUTCMonth() + 1).padStart(2, "0")}.${date.getUTCFullYear()}`;
+}
+
+/** Safely convert a date value (Date or string) to Date or null. */
+function safeDateObj(d: Date | string | null | undefined): Date | null {
+  if (!d) return null;
+  const date = d instanceof Date ? d : new Date(d);
+  return isNaN(date.getTime()) ? null : date;
+}
 
 const RESIDENCE_BADGES: Record<ResidenceStatus, { label: string; cls: string }> = {
   aktualna: { label: "Aktualna", cls: "bg-green-100 text-green-800" },
@@ -135,9 +149,18 @@ export default async function FdkPage({
         take: PAGE_SIZE,
       });
 
-  // Recompute statuses from dates
+  // Recompute statuses from dates (pass residenceBases for Art. 108 support)
+  // Filter out BLEDNY_ODCZYT bases before computing
   for (const f of foreigners) {
-    f.employmentBases = withComputedStatuses(f.employmentBases);
+    try {
+      f.employmentBases = withComputedStatuses(
+        f.employmentBases.filter(b => b.status !== "BLEDNY_ODCZYT"),
+        f.residenceBases?.filter(rb => rb.status !== "BLEDNY_ODCZYT"),
+      );
+    } catch (e) {
+      console.error(`[fdk/list] withComputedStatuses failed for foreigner #${f.id}:`, e);
+      // Keep original bases — don't crash the whole page
+    }
   }
 
   // Residence filter (app-level — computed from multiple fields)
@@ -384,7 +407,7 @@ export default async function FdkPage({
                       })()}
                     </td>
                     <td className="px-4 py-3 text-primary/70">
-                      {latestDate ? `${String(latestDate.getUTCDate()).padStart(2, "0")}.${String(latestDate.getUTCMonth() + 1).padStart(2, "0")}.${latestDate.getUTCFullYear()}` : "—"}
+                      {fmtDateSafe(latestDate)}
                     </td>
                     <td className="px-4 py-3">
                       <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${resBadge.cls}`}>
@@ -393,15 +416,13 @@ export default async function FdkPage({
                     </td>
                     <td className="px-4 py-3 text-primary/70">
                       {(() => {
-                        // Check for indefinite residence basis (uchodźca, pobyt stały, etc.)
                         const INDEF = new Set(["POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA", "OBYWATEL_UE"]);
-                        const hasIndefinite = (f as { residenceBases?: { typ: string; dataOd: Date | null }[] }).residenceBases?.some(
-                          (rb) => INDEF.has(rb.typ) && rb.dataOd && rb.dataOd <= new Date()
+                        const hasIndefinite = (f as { residenceBases?: { typ: string; status: string; dataOd: Date | string | null }[] }).residenceBases?.some(
+                          (rb) => INDEF.has(rb.typ) && rb.status !== "BLEDNY_ODCZYT" && safeDateObj(rb.dataOd) && safeDateObj(rb.dataOd)! <= new Date()
                         );
                         if (hasIndefinite) return "bezterminowo";
                         const pobytDate = f.decyzjaPobytowaDo ?? f.wizaDo ?? null;
-                        if (!pobytDate) return "—";
-                        return `${String(pobytDate.getUTCDate()).padStart(2, "0")}.${String(pobytDate.getUTCMonth() + 1).padStart(2, "0")}.${pobytDate.getUTCFullYear()}`;
+                        return fmtDateSafe(pobytDate);
                       })()}
                     </td>
                     <td className="px-4 py-3 text-center text-primary/40">

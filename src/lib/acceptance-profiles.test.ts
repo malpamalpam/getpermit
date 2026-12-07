@@ -8,6 +8,8 @@
 import { describe, it, expect } from "vitest";
 import { classifyDocument } from "./document-classifier";
 import { computeStatus, withComputedStatuses, namesMatch } from "./fdk-queries";
+import { sanitizePassportNumber } from "./pdf-parser";
+import type { ParsedDocumentData } from "./pdf-parser";
 import {
   mapDetectedTypeToBaseTypes,
   isSwobodnyDostep,
@@ -138,16 +140,33 @@ describe("Dzboeva — Valeriya", () => {
     expect(status).toBe("AKTYWNE");
   });
 
-  it("karta pobytu RR3962275 → karta numer, NOT paszport numer", () => {
-    // This is a validation rule — RR/RS numbers are karta pobytu, not passport
-    expect(/^R[RSP]\d{7}$/.test("RR3962275")).toBe(true);
+  it("karta pobytu RR3962275 → nrKartyPobytu, NOT nrPaszportu", () => {
+    const result: ParsedDocumentData = { nrPaszportu: "RR3962275" };
+    sanitizePassportNumber(result);
+    expect(result.nrPaszportu).toBeUndefined();
+    expect(result.nrKartyPobytu).toBe("RR3962275");
   });
 
-  it("dokument podróży GK2013880: not a basis, NOT '175.1'", () => {
-    // Document number should be exact: "1751" not "175.1"
-    // This is an OCR accuracy check — the system should store exact numbers
-    const correctNr = "1751";
-    expect(correctNr).not.toContain(".");
+  it("dokument podróży GK2013880 → nrDokumentuPodrozy, NOT nrPaszportu", () => {
+    const result: ParsedDocumentData = { nrPaszportu: "GK2013880" };
+    sanitizePassportNumber(result);
+    expect(result.nrPaszportu).toBeUndefined();
+    expect(result.nrDokumentuPodrozy).toBe("GK2013880");
+  });
+
+  it("real passport number stays in nrPaszportu", () => {
+    const result: ParsedDocumentData = { nrPaszportu: "AB1234567" };
+    sanitizePassportNumber(result);
+    expect(result.nrPaszportu).toBe("AB1234567");
+    expect(result.nrKartyPobytu).toBeUndefined();
+    expect(result.nrDokumentuPodrozy).toBeUndefined();
+  });
+
+  it("RS9033725 (Klimovich karta) → nrKartyPobytu", () => {
+    const result: ParsedDocumentData = { nrPaszportu: "RS9033725" };
+    sanitizePassportNumber(result);
+    expect(result.nrKartyPobytu).toBe("RS9033725");
+    expect(result.nrPaszportu).toBeUndefined();
   });
 
   it("swobodny dostęp: no firma, no wynagrodzenie", () => {

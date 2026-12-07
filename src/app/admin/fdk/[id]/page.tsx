@@ -20,7 +20,8 @@ import { DeleteForeignerButton } from "@/components/admin/fdk/DeleteForeignerBut
 import { ResidenceReminderButton } from "@/components/admin/fdk/ResidenceReminderButton";
 import { ToggleHiddenButton } from "@/components/admin/fdk/ToggleHiddenButton";
 import { PinFolderButton } from "@/components/admin/fdk/PinFolderButton";
-import { withComputedStatuses, computeResidenceStatus, getCurrentEmploymentBasis } from "@/lib/fdk-queries";
+import { withComputedStatuses, computeResidenceStatusDetailed, getCurrentEmploymentBasis } from "@/lib/fdk-queries";
+import type { ResidenceStatusDetails } from "@/lib/fdk-queries";
 
 export const metadata = { robots: { index: false, follow: false } };
 
@@ -124,15 +125,15 @@ function getTrcLabel(
     POBYT_NA_PRZEDLUZENIU: "Pobyt na przedłużeniu",
   };
   const allLabels = { ...V2_LABELS, ...TRC_LABELS };
-  const HIDDEN_STATUSES = new Set(["UCHYLONE", "UMORZONE", "NIEAKTYWNE"]);
+  const HIDDEN_STATUSES = new Set(["UCHYLONE", "UMORZONE", "NIEAKTYWNE", "BLEDNY_ODCZYT"]);
 
   // Try residenceBases first (v2 — more accurate)
   if (residenceBases && residenceBases.length > 0) {
     const active = residenceBases
       .filter((b) => !HIDDEN_STATUSES.has(b.status) && allLabels[b.typ])
       .sort((a, b) => {
-        const aTime = a.dataDo === null ? Infinity : (a.dataDo?.getTime() ?? 0);
-        const bTime = b.dataDo === null ? Infinity : (b.dataDo?.getTime() ?? 0);
+        const aTime = a.dataDo === null ? Infinity : (safeDate(a.dataDo)?.getTime() ?? 0);
+        const bTime = b.dataDo === null ? Infinity : (safeDate(b.dataDo)?.getTime() ?? 0);
         return bTime - aTime;
       });
     if (active.length > 0) return allLabels[active[0].typ] ?? "TRC";
@@ -143,27 +144,35 @@ function getTrcLabel(
   const activeTrc = visible
     .filter((b) => (trcTypes.includes(b.typ) || allLabels[b.typ]) && b.typ !== "KARTA_POBYTU" && b.status === "AKTYWNE")
     .sort((a, b) => {
-      const aTime = a.dataDo === null ? Infinity : (a.dataDo?.getTime() ?? 0);
-      const bTime = b.dataDo === null ? Infinity : (b.dataDo?.getTime() ?? 0);
+      const aTime = a.dataDo === null ? Infinity : (safeDate(a.dataDo)?.getTime() ?? 0);
+      const bTime = b.dataDo === null ? Infinity : (safeDate(b.dataDo)?.getTime() ?? 0);
       return bTime - aTime;
     });
   if (activeTrc.length > 0) return allLabels[activeTrc[0].typ] ?? "TRC";
 
   const allTrc = visible
     .filter((b) => (trcTypes.includes(b.typ) || allLabels[b.typ]) && b.typ !== "KARTA_POBYTU")
-    .sort((a, b) => (b.dataDo?.getTime() ?? 0) - (a.dataDo?.getTime() ?? 0));
+    .sort((a, b) => (safeDate(b.dataDo)?.getTime() ?? 0) - (safeDate(a.dataDo)?.getTime() ?? 0));
   if (allTrc.length > 0) return allLabels[allTrc[0].typ] ?? "TRC";
 
   return typDokumentuPobytowego || "Karta pobytu";
 }
 
-function fmt(d: Date | null | undefined): string {
+function fmt(d: Date | string | null | undefined): string {
   if (!d) return "—";
-  // Use UTC to avoid timezone shift (dates stored as midnight UTC)
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  const month = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const year = d.getUTCFullYear();
+  const date = d instanceof Date ? d : new Date(d);
+  if (isNaN(date.getTime())) return "—";
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const year = date.getUTCFullYear();
   return `${day}.${month}.${year}`;
+}
+
+/** Safely get a Date object (handles string from @db.Date). */
+function safeDate(d: Date | string | null | undefined): Date | null {
+  if (!d) return null;
+  const date = d instanceof Date ? d : new Date(d);
+  return isNaN(date.getTime()) ? null : date;
 }
 
 export default async function FdkForeignerPage({
@@ -208,8 +217,21 @@ export default async function FdkForeignerPage({
     select: { newValue: true },
   });
 
-  // Recompute statuses from dates
-  foreigner.employmentBases = withComputedStatuses(foreigner.employmentBases);
+  // Filter out BLEDNY_ODCZYT bases before computing
+  foreigner.employmentBases = foreigner.employmentBases.filter(b => b.status !== "BLEDNY_ODCZYT");
+  foreigner.residenceBases = (foreigner.residenceBases ?? []).filter(rb => rb.status !== "BLEDNY_ODCZYT");
+
+  // Recompute statuses from dates (pass residenceBases for Art. 108 support)
+  foreigner.employmentBases = withComputedStatuses(foreigner.employmentBases, foreigner.residenceBases);
+
+  // Single source of truth for residence status — used by header + summary
+  let resDetails: ResidenceStatusDetails;
+  try {
+    resDetails = computeResidenceStatusDetailed(foreigner);
+  } catch (e) {
+    console.error(`[fdk/profile] computeResidenceStatusDetailed failed for #${id}:`, e);
+    resDetails = { status: "brak", filedInTime: false, employmentContinues: false };
+  }
 
   const activeTab: TabKey = TABS.some((t) => t.key === sp.tab) ? (sp.tab as TabKey) : "overview";
 
@@ -275,53 +297,40 @@ export default async function FdkForeignerPage({
               <span className="text-sm text-ink/60">{foreigner.obywatelstwo}</span>
             )}
             {(() => {
-              const rs = computeResidenceStatus(foreigner);
+              const rs = resDetails.status;
+              const V2_LABELS: Record<string, string> = {
+                POBYT_STALY: "Pobyt stały", REZYDENT_UE: "Rezydent UE",
+                STATUS_UCHODZCY: "Status uchodźcy", OCHRONA_UZUPELNIAJACA: "Ochrona uzupełniająca",
+                OBYWATEL_UE: "Obywatel UE/EOG", PESEL_UKR: "PESEL UKR", WIZA: "Wiza",
+                TRC_FDK: "TRC — FDK", TRC_INNY_PRACODAWCA: "TRC — inny pracodawca",
+                TRC_HUMANITARNE: "TRC — humanitarne", TRC_POBYT_Z_CUDZ: "TRC — pobyt z cudzoziemcem",
+                TRC_MALZONEK_PL: "TRC — małżonek PL", TRC_STUDIA: "TRC — studia",
+                TRC_ABSOLWENT: "TRC — absolwent", TRC_DZIALALNOSC: "TRC — działalność",
+                TRC_INNE_OKOLICZNOSCI: "TRC — inne okoliczności", TRC_BLUE_CARD: "Blue Card",
+                BLUE_CARD: "Blue Card", KARTA_POBYTU: "TRC", TRC: "TRC",
+              };
+              const basisLabel = resDetails.activeBasis ? (V2_LABELS[resDetails.activeBasis.typ] ?? resDetails.activeBasis.typ) : null;
 
-              // Helper: render the active document badge
-              // "Bezterminowo" ONLY for: pobyt stały, rezydent UE, uchodźca, ochrona uzupełniająca, UE/EOG/CH
-              // TRC without dataDo → "do weryfikacji", NOT "bezterminowo"
-              const TRULY_INDEFINITE = new Set([
-                "POBYT_STALY", "REZYDENT_UE", "STATUS_UCHODZCY", "OCHRONA_UZUPELNIAJACA",
-                "OBYWATEL_UE", "OD_POBYT_STALY", "OD_REZYDENT_UE", "OD_UCHODZCA",
-                "OD_OCHRONA_UZUP", "OD_UE", "DOSTEP_POBYT_STALY", "DOSTEP_REZYDENT_UE", "DOSTEP_UE",
-              ]);
-              const renderActiveDoc = () => {
-                const isEu = foreigner.employmentBases.some((b) => (b.typ === "DOSTEP_UE" || b.typ === "OD_UE" || b.typ === "OBYWATEL_UE") && b.status === "AKTYWNE");
-                // Check truly indefinite types (NOT TRC!) in both residence and employment bases
-                const isIndefinite = foreigner.employmentBases.some((b) => TRULY_INDEFINITE.has(b.typ) && b.status === "AKTYWNE")
-                  || (foreigner.residenceBases ?? []).some((rb) => TRULY_INDEFINITE.has(rb.typ) && rb.status === "AKTYWNE");
-                if (foreigner.ochronaCzasowaUkr) {
+              // Helper: render active basis badge
+              const renderActiveBadge = () => {
+                if (!resDetails.activeBasis) return null;
+                if (foreigner.ochronaCzasowaUkr && resDetails.activeBasis.typ === "PESEL_UKR") {
                   return (
                     <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800">
                       <Shield className="h-3 w-3" /> Ochrona czasowa (UKR)
                     </span>
                   );
                 }
-                if (isEu && !isIndefinite) {
+                if (resDetails.activeBasis.isIndefinite) {
                   return (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                      <Shield className="h-3 w-3" /> Pobyt obywatela UE
+                      <Shield className="h-3 w-3" /> {basisLabel} — bezterminowo
                     </span>
                   );
                 }
-                if (isIndefinite) {
-                  const label = getTrcLabel(foreigner.employmentBases, foreigner.typDokumentuPobytowego, foreigner.residenceBases);
-                  return (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                      <Shield className="h-3 w-3" /> {label} — bezterminowo
-                    </span>
-                  );
-                }
-                // For TRC/Blue Card: show type + date
-                const activeDate = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo >= now
-                  ? foreigner.decyzjaPobytowaDo
-                  : foreigner.wizaDo && foreigner.wizaDo >= now ? foreigner.wizaDo : null;
-                const isWiza = foreigner.wizaDo && foreigner.wizaDo >= now && !(foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo >= now);
-                const label = getTrcLabel(foreigner.employmentBases, foreigner.typDokumentuPobytowego, foreigner.residenceBases);
-                const docLabel = isWiza ? "Wiza ważna" : `${label} ważna`;
                 return (
                   <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
-                    <Shield className="h-3 w-3" /> {docLabel}{activeDate ? <> do {fmt(activeDate)}</> : " — do weryfikacji"}
+                    <Shield className="h-3 w-3" /> {basisLabel} ważna{resDetails.activeBasis.dataDo ? <> do {fmt(resDetails.activeBasis.dataDo)}</> : " — do weryfikacji"}
                   </span>
                 );
               };
@@ -329,27 +338,33 @@ export default async function FdkForeignerPage({
               if (rs === "aktualna_z_procedura") {
                 return (
                   <>
-                    {renderActiveDoc()}
+                    {renderActiveBadge()}
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                      wniosek w procedurze{foreigner.upoDoreczone && <> od {fmt(foreigner.upoDoreczone)}</>}
+                      wniosek w procedurze{resDetails.pendingProcedure?.dataOd && <> od {fmt(resDetails.pendingProcedure.dataOd)}</>}
                     </span>
                   </>
                 );
               }
               if (rs === "w_procedurze") {
-                const uwLabel = foreigner.upoUwagi?.toLowerCase() ?? "";
-                const procLabel = uwLabel.includes("stempel") ? "W procedurze — stempel"
-                  : uwLabel.includes("cukr") ? "W procedurze — CUKR"
+                const uwagi = resDetails.pendingProcedure?.uwagi?.toLowerCase() ?? "";
+                const procLabel = uwagi.includes("stempel") ? "W procedurze — stempel"
+                  : uwagi.includes("cukr") ? "W procedurze — CUKR"
                   : "W procedurze — przedłużenie TRC";
                 return (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                    <Shield className="h-3 w-3" /> {procLabel}
-                    {foreigner.upoDoreczone && <>, złożono {fmt(foreigner.upoDoreczone)}</>}
-                  </span>
+                  <>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                      <Shield className="h-3 w-3" /> {procLabel}
+                      {resDetails.pendingProcedure?.dataOd && <>, złożono {fmt(resDetails.pendingProcedure.dataOd)}</>}
+                      {resDetails.filedInTime && " — aktualna"}
+                    </span>
+                    {resDetails.pendingProcedure?.sygnatura && (
+                      <span className="text-xs text-primary/50">sygn. {resDetails.pendingProcedure.sygnatura}</span>
+                    )}
+                  </>
                 );
               }
               if (rs === "aktualna") {
-                return renderActiveDoc();
+                return renderActiveBadge();
               }
               if (rs === "wygasla") {
                 return (
@@ -367,7 +382,7 @@ export default async function FdkForeignerPage({
               // Find most recent NIEAKTYWNE base with dataZakPracy
               const ended = foreigner.employmentBases
                 .filter((b) => b.status === "NIEAKTYWNE" && b.dataZakPracy)
-                .sort((a, b) => (b.dataZakPracy!.getTime() - a.dataZakPracy!.getTime()));
+                .sort((a, b) => ((safeDate(b.dataZakPracy)?.getTime() ?? 0) - (safeDate(a.dataZakPracy)?.getTime() ?? 0)));
               if (ended.length > 0) {
                 return (
                   <span className="inline-flex items-center gap-1 rounded-full bg-gray-200 px-2.5 py-0.5 text-xs font-semibold text-gray-700">
@@ -378,6 +393,56 @@ export default async function FdkForeignerPage({
               return null;
             })()}
           </div>
+          {/* Document expiry warnings */}
+          {(() => {
+            const warnings: { label: string; cls: string }[] = [];
+            const MS_90D = 90 * 24 * 60 * 60 * 1000;
+            // Karta pobytu expired or expiring within 90 days
+            if (foreigner.nrKartyPobytu || foreigner.decyzjaPobytowaDo) {
+              const kartaDo = safeDate(foreigner.decyzjaPobytowaDo);
+              if (kartaDo && kartaDo < now) {
+                warnings.push({ label: "Karta pobytu wygasła — do wymiany", cls: "bg-red-100 text-red-800" });
+              } else if (kartaDo && kartaDo.getTime() - now.getTime() < MS_90D) {
+                warnings.push({ label: "Karta pobytu kończy się wkrótce", cls: "bg-amber-100 text-amber-800" });
+              }
+            }
+            for (const rb of (foreigner.residenceBases ?? [])) {
+              const kpDo = safeDate(rb.kartaPobytuWaznaDo);
+              if (kpDo) {
+                if (kpDo < now) {
+                  if (!warnings.some(w => w.label.includes("Karta pobytu wygasła"))) {
+                    warnings.push({ label: `Karta pobytu ${rb.nrKartyPobytu ?? ""} wygasła ${fmt(kpDo)} — do wymiany`, cls: "bg-red-100 text-red-800" });
+                  }
+                } else if (kpDo.getTime() - now.getTime() < MS_90D) {
+                  if (!warnings.some(w => w.label.includes("Karta pobytu kończy"))) {
+                    warnings.push({ label: `Karta pobytu ${rb.nrKartyPobytu ?? ""} kończy się ${fmt(kpDo)}`, cls: "bg-amber-100 text-amber-800" });
+                  }
+                }
+              }
+            }
+            const paszDo = safeDate(foreigner.paszportWaznyDo);
+            if (paszDo && paszDo < now) {
+              warnings.push({ label: "Paszport wygasł", cls: "bg-red-100 text-red-800" });
+            } else if (paszDo && paszDo.getTime() - now.getTime() < MS_90D) {
+              warnings.push({ label: "Paszport kończy się wkrótce", cls: "bg-amber-100 text-amber-800" });
+            }
+            const dokPDo = safeDate(foreigner.dokumentPodrozyDo);
+            if (dokPDo && dokPDo < now) {
+              warnings.push({ label: "Dokument podróży wygasł", cls: "bg-red-100 text-red-800" });
+            } else if (dokPDo && dokPDo.getTime() - now.getTime() < MS_90D) {
+              warnings.push({ label: "Dokument podróży kończy się wkrótce", cls: "bg-amber-100 text-amber-800" });
+            }
+            if (warnings.length === 0) return null;
+            return (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {warnings.map((w, i) => (
+                  <span key={i} className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${w.cls}`}>
+                    {w.label}
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Tabs */}
@@ -424,75 +489,97 @@ export default async function FdkForeignerPage({
             <div className="rounded-xl border border-primary/10 bg-white p-6 shadow-sm">
               <h2 className="mb-4 font-display text-lg font-bold text-primary">Podsumowanie</h2>
               <div className="space-y-3">
-                {/* Podstawy pobytowe */}
+                {/* Podstawy pobytowe — driven by resDetails (single source of truth) */}
                 <div className="text-sm text-primary/60">Podstawy pobytowe</div>
                 {(() => {
-                  const kpExpired = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo < now;
-                  const kpActive = foreigner.decyzjaPobytowaDo && foreigner.decyzjaPobytowaDo >= now;
-                  const wizaExpired = foreigner.wizaDo && foreigner.wizaDo < now;
-                  const wizaActive = foreigner.wizaDo && foreigner.wizaDo >= now;
-                  const hasUpo = !!foreigner.upoDoreczone;
-                  const hasOchronaUkr = foreigner.ochronaCzasowaUkr;
-                  const isEuCitizen = foreigner.employmentBases.some((b) => (b.typ === "DOSTEP_UE" || b.typ === "OD_UE") && b.status === "AKTYWNE");
-                  // Indefinite residence: OD_REZYDENT_UE, OD_POBYT_STALY etc. with dataDo=null
-                  const hasIndefiniteResidence = foreigner.employmentBases.some(
-                    (b) => INDEFINITE_RESIDENCE_TYPES.has(b.typ) && b.status === "AKTYWNE"
-                  );
-                  const hasAny = kpActive || kpExpired || wizaActive || wizaExpired || hasUpo || hasOchronaUkr || isEuCitizen || hasIndefiniteResidence;
+                  const V2_LABELS: Record<string, string> = {
+                    POBYT_STALY: "Pobyt stały", REZYDENT_UE: "Rezydent UE",
+                    STATUS_UCHODZCY: "Status uchodźcy", OCHRONA_UZUPELNIAJACA: "Ochrona uzupełniająca",
+                    OBYWATEL_UE: "Obywatel UE/EOG", PESEL_UKR: "PESEL UKR", WIZA: "Wiza",
+                    TRC_FDK: "TRC — FDK", TRC_INNY_PRACODAWCA: "TRC — inny pracodawca",
+                    TRC_HUMANITARNE: "TRC — humanitarne", TRC_POBYT_Z_CUDZ: "TRC — pobyt z cudzoziemcem",
+                    TRC_MALZONEK_PL: "TRC — małżonek PL", TRC_STUDIA: "TRC — studia",
+                    TRC_ABSOLWENT: "TRC — absolwent", TRC_DZIALALNOSC: "TRC — działalność",
+                    TRC_INNE_OKOLICZNOSCI: "TRC — inne okoliczności", TRC_BLUE_CARD: "Blue Card",
+                    BLUE_CARD: "Blue Card", KARTA_POBYTU: "TRC", TRC: "TRC",
+                    RUCH_BEZWIZOWY: "Ruch bezwizowy",
+                  };
+                  const ab = resDetails.activeBasis;
+                  const pp = resDetails.pendingProcedure;
+                  const hasAny = ab || pp || foreigner.ochronaCzasowaUkr;
 
                   return (
                     <>
-                      {/* Karta pobytu — aktywna (ale NIE gdy jest bezterminowa podstawa) */}
-                      {kpActive && !hasIndefiniteResidence && (
-                        <div className="rounded-lg bg-blue-50 p-3 text-sm">
-                          <div className="flex items-start justify-between">
-                            <div>
-                              <div className="font-semibold text-blue-800">
-                                {getTrcLabel(foreigner.employmentBases, foreigner.typDokumentuPobytowego, foreigner.residenceBases)}
-                              </div>
-                              <div className="text-blue-700">Ważna do: {fmt(foreigner.decyzjaPobytowaDo)}</div>
-                            </div>
-                            <ResidenceBasisActions foreignerId={foreigner.id} basisType="karta" currentDate={foreigner.decyzjaPobytowaDo?.toISOString().slice(0, 10)} />
-                          </div>
-                          {foreigner.employmentBases.some((b) => b.typ === "ZEZWOLENIE" && b.status !== "WYGASLE") && (
-                            <div className="mt-1 text-xs text-blue-600">Zezwolenia na pracę wchłonięte przez decyzję pobytową</div>
-                          )}
-                        </div>
-                      )}
-                      {/* Bezterminowa podstawa pobytowa (rezydent UE, pobyt stały etc.) */}
-                      {hasIndefiniteResidence && (
-                        <div className="rounded-lg bg-emerald-50 p-3 text-sm">
-                          <div className="flex items-start justify-between">
-                            <div>
-                              <div className="font-semibold text-emerald-800">
-                                {getTrcLabel(foreigner.employmentBases, foreigner.typDokumentuPobytowego, foreigner.residenceBases)}
-                              </div>
-                              <div className="text-emerald-700">Bezterminowo</div>
-                            </div>
-                            <ResidenceBasisActions foreignerId={foreigner.id} basisType="karta" currentDate={undefined} />
-                          </div>
-                        </div>
-                      )}
-                      {/* Karta pobytu — wygasła (ukryta gdy jest bezterminowa podstawa) */}
-                      {kpExpired && !kpActive && !hasIndefiniteResidence && (
-                        <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm">
-                          <div className="flex items-start justify-between">
-                            <div>
+                      {/* Active basis (TRC, indefinite, visa, EU, UKR) */}
+                      {ab && (() => {
+                        const label = V2_LABELS[ab.typ] ?? ab.typ;
+                        if (ab.typ === "PESEL_UKR" || (foreigner.ochronaCzasowaUkr && !ab.isIndefinite && !ab.dataDo)) {
+                          return (
+                            <div className="rounded-lg bg-sky-50 border border-sky-200 p-3 text-sm">
                               <div className="flex items-center gap-2">
-                                <span className="font-semibold text-red-800">
-                                  {getTrcLabel(foreigner.employmentBases, foreigner.typDokumentuPobytowego, foreigner.residenceBases)}
-                                </span>
+                                <span className="font-semibold text-sky-800">Ochrona czasowa (UKR)</span>
+                                <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">AKTUALNA</span>
+                              </div>
+                            </div>
+                          );
+                        }
+                        if (ab.isIndefinite) {
+                          return (
+                            <div className="rounded-lg bg-emerald-50 p-3 text-sm">
+                              <div className="flex items-start justify-between">
+                                <div>
+                                  <div className="font-semibold text-emerald-800">{label}</div>
+                                  <div className="text-emerald-700">Bezterminowo</div>
+                                  {ab.nrDecyzji && <div className="mt-0.5 text-xs text-emerald-600">Nr decyzji: {ab.nrDecyzji}</div>}
+                                </div>
+                                <ResidenceBasisActions foreignerId={foreigner.id} basisType="karta" currentDate={undefined} />
+                              </div>
+                            </div>
+                          );
+                        }
+                        // Finite basis (TRC, visa)
+                        const abDo = safeDate(ab.dataDo);
+                        const isExpiringSoon = abDo && abDo.getTime() - now.getTime() < 90 * 24 * 60 * 60 * 1000;
+                        return (
+                          <div className="rounded-lg bg-blue-50 p-3 text-sm">
+                            <div className="flex items-start justify-between">
+                              <div>
+                                <div className="font-semibold text-blue-800">{label}</div>
+                                <div className="text-blue-700">Ważna do: {fmt(ab.dataDo)}{isExpiringSoon && <span className="ml-2 text-amber-600 font-semibold">— kończy się wkrótce</span>}</div>
+                                {ab.nrDecyzji && <div className="mt-0.5 text-xs text-blue-600">Nr decyzji: {ab.nrDecyzji}</div>}
+                              </div>
+                              <ResidenceBasisActions foreignerId={foreigner.id} basisType="karta" currentDate={ab.dataDo?.toISOString().slice(0, 10)} />
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      {/* No active basis but procedure exists → show expired basis info */}
+                      {!ab && resDetails.status === "w_procedurze" && (() => {
+                        // Find most recent expired basis for context
+                        const expired = (foreigner.residenceBases ?? [])
+                          .filter(rb => rb.typ !== "POBYT_NA_PRZEDLUZENIU" && rb.dataDo && rb.dataDo < now)
+                          .sort((a, b) => (safeDate(b.dataDo)?.getTime() ?? 0) - (safeDate(a.dataDo)?.getTime() ?? 0));
+                        const lastExp = expired[0];
+                        if (lastExp) {
+                          const label = V2_LABELS[lastExp.typ] ?? lastExp.typ;
+                          return (
+                            <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-red-800">{label}</span>
                                 <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">WYGASŁA</span>
                               </div>
-                              <div className="text-red-700">Ważna do: {fmt(foreigner.decyzjaPobytowaDo)}</div>
+                              <div className="text-red-700">Ważna do: {fmt(lastExp.dataDo)}</div>
+                              {resDetails.filedInTime && (
+                                <div className="mt-1 text-xs text-amber-700 font-semibold">Wniosek złożony w terminie — pobyt i praca trwają do wydania decyzji (art. 108)</div>
+                              )}
                             </div>
-                            <ResidenceBasisActions foreignerId={foreigner.id} basisType="karta" currentDate={foreigner.decyzjaPobytowaDo?.toISOString().slice(0, 10)} />
-                          </div>
-                        </div>
-                      )}
-                      {/* UPO — w procedurze (ukryte gdy bezterminowa podstawa) */}
-                      {hasUpo && !hasIndefiniteResidence && (() => {
-                        const uwagi = foreigner.upoUwagi?.toLowerCase() ?? "";
+                          );
+                        }
+                        return null;
+                      })()}
+                      {/* Pending procedure (W procedurze / POBYT_NA_PRZEDLUZENIU) */}
+                      {pp && !ab?.isIndefinite && (() => {
+                        const uwagi = pp.uwagi?.toLowerCase() ?? "";
                         const isCukr = uwagi.includes("cukr") || (foreigner.ochronaCzasowaUkr && !uwagi.includes("stempel"));
                         const isStempel = uwagi.includes("stempel");
                         const label = isStempel
@@ -500,78 +587,51 @@ export default async function FdkForeignerPage({
                           : isCukr
                             ? "Przedłużenie pobytu CUKR"
                             : "W procedurze — przedłużenie TRC";
+                        // When active basis exists, procedure is "nieaktualna" (pending, not primary)
+                        const isPending = !!ab;
                         return (
-                          <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm">
+                          <div className={`rounded-lg border p-3 text-sm ${isPending ? "bg-amber-50/50 border-amber-100" : "bg-amber-50 border-amber-200"}`}>
                             <div className="flex items-start justify-between">
                               <div>
                                 <div className="flex items-center gap-2">
-                                  <span className="font-semibold text-amber-800">{label}</span>
-                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">AKTUALNA</span>
+                                  <span className={`font-semibold ${isPending ? "text-amber-700" : "text-amber-800"}`}>{label}</span>
+                                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${isPending ? "bg-amber-100 text-amber-500" : "bg-amber-100 text-amber-700"}`}>
+                                    {isPending ? "OCZEKUJĄCA" : "AKTUALNA"}
+                                  </span>
                                 </div>
-                                <div className="text-amber-700">Wniosek doręczony: {fmt(foreigner.upoDoreczone)}</div>
-                                {foreigner.upoUwagi && <div className="mt-1 text-xs text-amber-600">{foreigner.upoUwagi}</div>}
+                                <div className="text-amber-700">Wniosek złożony: {fmt(pp.dataOd)}</div>
+                                {pp.sygnatura && <div className="mt-0.5 text-xs text-amber-600">Sygn.: {pp.sygnatura}</div>}
+                                {pp.uwagi && <div className="mt-0.5 text-xs text-amber-600">{pp.uwagi}</div>}
+                                {isPending && ab?.dataDo && (
+                                  <div className="mt-1 text-xs text-amber-500">Stanie się aktualna po {fmt(ab.dataDo)} (jeśli nie wydano decyzji)</div>
+                                )}
                               </div>
                               <div className="flex items-center gap-1">
                                 <ResidenceReminderButton foreignerId={foreigner.id} />
-                                <ResidenceBasisActions foreignerId={foreigner.id} basisType="upo" currentDate={foreigner.upoDoreczone?.toISOString().slice(0, 10)} currentNote={foreigner.upoUwagi ?? undefined} />
+                                <ResidenceBasisActions foreignerId={foreigner.id} basisType="upo" currentDate={pp.dataOd?.toISOString().slice(0, 10)} currentNote={pp.uwagi ?? undefined} />
                               </div>
                             </div>
                           </div>
                         );
                       })()}
-                      {/* Wiza — aktywna (ukryta gdy bezterminowa podstawa) */}
-                      {wizaActive && !hasIndefiniteResidence && (
-                        <div className="rounded-lg bg-purple-50 p-3 text-sm">
-                          <div className="font-semibold text-purple-800">Wiza</div>
-                          <div className="text-purple-700">Ważna do: {fmt(foreigner.wizaDo)}</div>
+                      {/* Ochrona czasowa UKR — only show if not already shown via activeBasis */}
+                      {foreigner.ochronaCzasowaUkr && ab?.typ !== "PESEL_UKR" && !ab?.isIndefinite && (
+                        <div className="rounded-lg bg-sky-50 border border-sky-200 p-3 text-sm">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-sky-800">Ochrona czasowa (UKR)</span>
+                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">AKTUALNA</span>
+                          </div>
+                          <div className="text-xs text-sky-600 mt-1">PESEL UKR / status ochrony czasowej</div>
                         </div>
                       )}
-                      {/* Wiza — wygasła (ukryta gdy bezterminowa podstawa) */}
-                      {wizaExpired && !hasIndefiniteResidence && (
+                      {/* Fully expired, no procedure */}
+                      {resDetails.status === "wygasla" && (
                         <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-red-800">Wiza</span>
-                            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">WYGASŁA</span>
-                          </div>
-                          <div className="text-red-700">Ważna do: {fmt(foreigner.wizaDo)}</div>
+                          <span className="font-semibold text-red-800">Brak aktualnej podstawy pobytowej</span>
                         </div>
                       )}
-                      {/* Ochrona czasowa UKR / Karta CUKR (ukryta gdy bezterminowa podstawa) */}
-                      {hasOchronaUkr && !hasIndefiniteResidence && (() => {
-                        const hasCukrCard = foreigner.typDokumentuPobytowego?.toLowerCase().includes("cukr");
-                        if (hasCukrCard && kpActive) {
-                          return (
-                            <div className="rounded-lg bg-sky-50 border border-sky-200 p-3 text-sm">
-                              <div className="flex items-center gap-2">
-                                <span className="font-semibold text-sky-800">Karta pobytu CUKR</span>
-                                <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">AKTUALNA</span>
-                              </div>
-                              <div className="text-sky-700">Ważna do: {fmt(foreigner.decyzjaPobytowaDo)}</div>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div className="rounded-lg bg-sky-50 border border-sky-200 p-3 text-sm">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-sky-800">Ochrona czasowa (UKR)</span>
-                              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">AKTUALNA</span>
-                            </div>
-                            <div className="text-xs text-sky-600 mt-1">PESEL UKR / status ochrony czasowej</div>
-                          </div>
-                        );
-                      })()}
-                      {/* Obywatel UE (ukryte gdy bezterminowa podstawa — już pokazana wyżej) */}
-                      {isEuCitizen && !hasIndefiniteResidence && (
-                        <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-sm">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-emerald-800">Pobyt obywatela UE</span>
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">AKTUALNA</span>
-                          </div>
-                          <div className="text-xs text-emerald-600 mt-1">Swoboda pobytu i pracy na terytorium RP</div>
-                        </div>
-                      )}
-                      {/* Brak podstawy */}
-                      {!hasAny && <span className="text-sm text-primary/40">Brak podstawy pobytowej</span>}
+                      {/* Nothing at all */}
+                      {!hasAny && resDetails.status === "brak" && <span className="text-sm text-primary/40">Brak podstawy pobytowej</span>}
                       <AddResidenceBasisButton foreignerId={foreigner.id} />
                     </>
                   );
@@ -582,20 +642,54 @@ export default async function FdkForeignerPage({
                     const best = getCurrentEmploymentBasis(foreigner.employmentBases);
                     if (best) {
                       const badge = TYPE_BADGES[best.typ];
+                      const isArt108 = (best as Record<string, unknown>)._extendedByArt108 === true;
                       return (
-                        <div className="flex items-center gap-2">
-                          <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${badge?.cls ?? "bg-gray-100"}`}>
-                            {badge?.label ?? best.typ}
-                          </span>
-                          {best.stanowisko && <span className="text-xs text-primary/60">{best.stanowisko}</span>}
-                          {best.dataDo && <span className="text-xs text-primary/40">do {fmt(best.dataDo)}</span>}
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2">
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${badge?.cls ?? "bg-gray-100"}`}>
+                              {badge?.label ?? best.typ}
+                            </span>
+                            {isArt108 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">art. 108</span>}
+                            {best.stanowisko && <span className="text-xs text-primary/60">{best.stanowisko}</span>}
+                            {best.dataDo && !isArt108 && <span className="text-xs text-primary/40">do {fmt(best.dataDo)}</span>}
+                          </div>
+                          {isArt108 && resDetails.pendingProcedure?.sygnatura && (
+                            <span className="text-xs text-amber-600">AKTYWNA do wydania decyzji w sprawie {resDetails.pendingProcedure.sygnatura}</span>
+                          )}
+                          {isArt108 && !resDetails.pendingProcedure?.sygnatura && (
+                            <span className="text-xs text-amber-600">AKTYWNA do wydania decyzji (wniosek złożony w terminie)</span>
+                          )}
                         </div>
                       );
+                    }
+                    // Art. 108: employment continues even without active permit
+                    if (resDetails.employmentContinues) {
+                      // Find the most recent expired employment basis
+                      const expired = foreigner.employmentBases
+                        .filter(b => b.status === "WYGASLE" || (b as Record<string, unknown>)._extendedByArt108)
+                        .sort((a, b) => (safeDate(b.dataDo)?.getTime() ?? 0) - (safeDate(a.dataDo)?.getTime() ?? 0));
+                      const lastExp = expired[0];
+                      if (lastExp) {
+                        const badge = TYPE_BADGES[lastExp.typ];
+                        return (
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2">
+                              <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${badge?.cls ?? "bg-gray-100"}`}>
+                                {badge?.label ?? lastExp.typ}
+                              </span>
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">art. 108</span>
+                            </div>
+                            <span className="text-xs text-amber-600">
+                              AKTYWNA do wydania decyzji{resDetails.pendingProcedure?.sygnatura ? ` w sprawie ${resDetails.pendingProcedure.sygnatura}` : ""} (wniosek złożony w terminie)
+                            </span>
+                          </div>
+                        );
+                      }
                     }
                     // No active basis — check for "Zakończył pracę"
                     const ended = foreigner.employmentBases
                       .filter((b) => b.status === "NIEAKTYWNE" && b.dataZakPracy)
-                      .sort((a, b) => (b.dataZakPracy!.getTime() - a.dataZakPracy!.getTime()));
+                      .sort((a, b) => ((safeDate(b.dataZakPracy)?.getTime() ?? 0) - (safeDate(a.dataZakPracy)?.getTime() ?? 0)));
                     if (ended.length > 0) {
                       return (
                         <span className="inline-flex items-center gap-1 rounded-full bg-gray-200 px-2.5 py-1 text-xs font-semibold text-gray-700">

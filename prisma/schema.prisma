@@ -440,26 +440,28 @@ enum FdkStatus {
   UMORZONE
   W_TRAKCIE
   BRAK_DANYCH
+  /// Status techniczny: błędny odczyt/scrape — niewidoczny w statusach prawnych i raportach
+  BLEDNY_ODCZYT
 }
 
 model FdkForeigner {
   id              Int       @id @default(autoincrement())
   nazwisko        String
   imie            String?
-  dataUrodzenia   DateTime? @map("data_urodzenia")
+  dataUrodzenia   DateTime? @map("data_urodzenia") @db.Date
   miejsceUrodzenia String?  @map("miejsce_urodzenia")
   obywatelstwo    String?
   plec            String?
   pesel           String?
   nrPaszportu     String?   @map("nr_paszportu")
-  paszportWaznyOd DateTime? @map("paszport_wazny_od")
-  paszportWaznyDo DateTime? @map("paszport_wazny_do")
+  paszportWaznyOd DateTime? @map("paszport_wazny_od") @db.Date
+  paszportWaznyDo DateTime? @map("paszport_wazny_do") @db.Date
   /// Nr karty pobytu (blankiet, np. RR3962275) — osobne od nr paszportu
   nrKartyPobytu      String?   @map("nr_karty_pobytu")
   /// Nr dokumentu podróży (np. GK2013880) — dla uchodźców / osób bez paszportu
   nrDokumentuPodrozy String?   @map("nr_dokumentu_podrozy")
   /// Data ważności dokumentu podróży
-  dokumentPodrozyDo  DateTime? @map("dokument_podrozy_do")
+  dokumentPodrozyDo  DateTime? @map("dokument_podrozy_do") @db.Date
   adresPl         String?   @map("adres_pl") @db.Text
   telefon         String?
   email           String?
@@ -469,15 +471,15 @@ model FdkForeigner {
   /// Język preferowany cudzoziemca (pl, en, ru, uk) — do auto-maili
   jezykPreferowany String? @map("jezyk_preferowany")
   /// Data ważności aktywnej decyzji pobytowej (TRC/wiza) — główny dokument legalizacyjny
-  decyzjaPobytowaDo DateTime? @map("decyzja_pobytowa_do")
+  decyzjaPobytowaDo DateTime? @map("decyzja_pobytowa_do") @db.Date
   /// Typ dokumentu pobytowego (np. "zezwolenie na pobyt czasowy i pracę", "wiza")
   typDokumentuPobytowego String? @map("typ_dokumentu_pobytowego")
 
   /// Data ważności wizy (jeśli cudzoziemiec przebywa na wizie, nie na karcie pobytu)
-  wizaDo DateTime? @map("wiza_do")
+  wizaDo DateTime? @map("wiza_do") @db.Date
 
   /// UPO MOS — data doręczenia wniosku o przedłużenie TRC (= aktualna podstawa pobytowa w procedurze)
-  upoDoreczone DateTime? @map("upo_doreczone")
+  upoDoreczone DateTime? @map("upo_doreczone") @db.Date
   /// Opis procedury UPO (np. "Przedłużenie TRC — wniosek doręczony DD.MM.YYYY, Wojewoda Mazowiecki")
   upoUwagi String? @map("upo_uwagi") @db.Text
 
@@ -522,14 +524,14 @@ model FdkEmploymentBase {
 
   // Wspólne
   rodzajUmowy   String?     @map("rodzaj_umowy")
-  dataOd        DateTime?   @map("data_od")
-  dataDo        DateTime?   @map("data_do")
+  dataOd        DateTime?   @map("data_od") @db.Date
+  dataDo        DateTime?   @map("data_do") @db.Date
 
   // Zezwolenie
   firma              String?
   nrDecyzji          String?  @map("nr_decyzji")
   wezwanieBraki      String?  @map("wezwanie_braki") @db.Text
-  powiadomienieDo    DateTime? @map("powiadomienie_do")
+  powiadomienieDo    DateTime? @map("powiadomienie_do") @db.Date
   uchylenie          String?  @db.Text
   startInfo          String?  @map("start_info") @db.Text
   przedluzenie       Boolean  @default(false)
@@ -542,14 +544,14 @@ model FdkEmploymentBase {
   nrOswiadczenia     String?  @map("nr_oswiadczenia")
   podjeciePracy      String?  @map("podjecie_pracy") /// legacy field
   podjeciePracyStatus String?  @map("podjecie_pracy_status") /// PODJAL / NIE_PODJAL / null
-  podjeciePracyData  DateTime? @map("podjecie_pracy_data")
-  dataStartu         DateTime? @map("data_startu")
+  podjeciePracyData  DateTime? @map("podjecie_pracy_data") @db.Date
+  dataStartu         DateTime? @map("data_startu") @db.Date
   oswCalendarEventIds String?  @map("osw_calendar_event_ids") /// comma-separated IDs of calendar events
 
   // Karta pobytu
   urzad              String?
   rodzajSprawy       String?  @map("rodzaj_sprawy")
-  dataZlozenia       DateTime? @map("data_zlozenia")
+  dataZlozenia       DateTime? @map("data_zlozenia") @db.Date
   sposobWysylki      String?  @map("sposob_wysylki")
   sygnatura          String?
   brakujaceDokumenty String?  @map("brakujace_dokumenty") @db.Text
@@ -560,21 +562,21 @@ model FdkEmploymentBase {
   wymiarCzasu        String?   @map("wymiar_czasu") /// np. "pełny etat", "100 godz. miesięcznie"
 
   // Daty zgłoszeniowe (kalendarz)
-  dataZgloszeniaUmowy    DateTime? @map("data_zgloszenia_umowy")
-  dataPodjPracy          DateTime? @map("data_podjecia_pracy")
-  dataNiepodjPracy       DateTime? @map("data_niepodjecia_pracy")
-  dataZakPracy           DateTime? @map("data_zakonczenia_pracy")
+  dataZgloszeniaUmowy    DateTime? @map("data_zgloszenia_umowy") @db.Date
+  dataPodjPracy          DateTime? @map("data_podjecia_pracy") @db.Date
+  dataNiepodjPracy       DateTime? @map("data_niepodjecia_pracy") @db.Date
+  dataZakPracy           DateTime? @map("data_zakonczenia_pracy") @db.Date
 
   // Przedmiot dzieła (wspólne — decyzje i oświadczenia FDK)
   przedmiotDziela    String?   @map("przedmiot_dziela") @db.Text
 
   // Blue Card
-  decyzjaOdebrana    DateTime? @map("decyzja_odebrana")
+  decyzjaOdebrana    DateTime? @map("decyzja_odebrana") @db.Date
   stanowisko         String?   @db.Text
   stawka             Decimal?  @db.Decimal(12, 2)
 
   // Zgłoszenie UA
-  dataPodjecia       DateTime? @map("data_podjecia")
+  dataPodjecia       DateTime? @map("data_podjecia") @db.Date
   uwagiUa            String?   @map("uwagi_ua") @db.Text
 
   uwagi              String?   @db.Text
@@ -593,7 +595,35 @@ model FdkEmploymentBase {
   @@index([status])
   @@index([dataDo])
   @@index([sourceAttachmentId])
+  /// Odwołanie do słownika firm (opcjonalne; firma w wolnym tekście migrowana do companyId)
+  companyId      Int?       @map("company_id")
+  company        FdkCompany? @relation(fields: [companyId], references: [id])
+
+  @@index([companyId])
   @@map("fdk_employment_bases")
+}
+
+// =============================================================================
+// SŁOWNIK FIRM (Company Dictionary)
+// =============================================================================
+
+model FdkCompany {
+  id        Int      @id @default(autoincrement())
+  /// Kanoniczna nazwa firmy (np. "Fundacja Firma Dla Każdego")
+  nazwa     String   @unique
+  /// Adres firmy (opcjonalny, do wyświetlenia)
+  adres     String?
+  /// NIP (opcjonalny, do identyfikacji)
+  nip       String?
+  /// Warianty zapisu (do matchowania przy imporcie) — JSON array
+  aliasy    Json     @default("[]")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  employmentBases FdkEmploymentBase[]
+
+  @@map("fdk_companies")
 }
 
 // =============================================================================
@@ -606,17 +636,19 @@ model FdkResidenceBasis {
   typ           FdkBaseType
   status        FdkStatus   @default(BRAK_DANYCH)
 
-  dataOd        DateTime?   @map("data_od")
-  dataDo        DateTime?   @map("data_do")
+  dataOd        DateTime?   @map("data_od") @db.Date
+  dataDo        DateTime?   @map("data_do") @db.Date
 
-  /// Nr decyzji / sygnatura (klucz dokumentu dla decyzji)
+  /// Nr decyzji (klucz dokumentu dla decyzji)
   nrDecyzji     String?     @map("nr_decyzji")
+  /// Sygnatura sprawy w procedurze (np. WSC-II-P.6151.133032.2025)
+  sygnatura     String?
   /// Nr wizy (klucz dokumentu)
   nrWizy        String?     @map("nr_wizy")
   /// Nr karty pobytu (2 litery + 7 cyfr) — powiązanie z kartą
   nrKartyPobytu String?     @map("nr_karty_pobytu")
   /// Data ważności karty pobytu (nie = data końca legalności przy pobycie stałym/rezydencie)
-  kartaPobytuWaznaDo DateTime? @map("karta_pobytu_wazna_do")
+  kartaPobytuWaznaDo DateTime? @map("karta_pobytu_wazna_do") @db.Date
   /// Typ karty pobytu ("Rodzaj zezwolenia" z blankietu)
   typKartyPobytu String?    @map("typ_karty_pobytu")
 
@@ -625,7 +657,7 @@ model FdkResidenceBasis {
   /// Czy decyzja jest ostateczna
   ostateczna    Boolean?
   /// Data ostateczności (jeśli znana)
-  dataOstatecznosci DateTime? @map("data_ostatecznosci")
+  dataOstatecznosci DateTime? @map("data_ostatecznosci") @db.Date
 
   /// Adnotacja o decyzji zmieniającej (nr sygnatury)
   zmienionaDecyzja String?  @map("zmieniona_decyzja")
@@ -733,6 +765,8 @@ model FdkAttachment {
   subfolder         String?
   /// Dodatkowe foldery (np. ["wazne"] dla finalnego oświadczenia widocznego w Ważne)
   extraFolders      String[] @default([]) @map("extra_folders")
+  /// SHA-256 hash treści pliku — do deduplikacji (ten sam dokument raz)
+  contentHash       String?  @map("content_hash")
 
   foreigner FdkForeigner @relation(fields: [foreignerId], references: [id], onDelete: Cascade)
 

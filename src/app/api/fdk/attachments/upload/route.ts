@@ -57,6 +57,28 @@ export async function POST(request: NextRequest) {
   const supabase = createSupabaseAdminClient();
 
   const arrayBuffer = await file.arrayBuffer();
+
+  // Skip drafts (.docx, "draft" in filename)
+  const DRAFT_PATTERNS = [/\.docx$/i, /\bdraft\b/i, /\bDRAFT\s*WP\b/i];
+  if (DRAFT_PATTERNS.some(p => p.test(file.name))) {
+    return NextResponse.json({ error: "Plik wygląda na szkic (draft / .docx) — nie importujemy szkiców" }, { status: 400 });
+  }
+
+  // Compute content hash for deduplication
+  const { createHash } = await import("crypto");
+  const contentHash = createHash("sha256").update(Buffer.from(arrayBuffer)).digest("hex");
+
+  // Check for duplicate (same hash, same foreigner)
+  const existing = await db.fdkAttachment.findFirst({
+    where: { foreignerId, contentHash },
+  });
+  if (existing) {
+    return NextResponse.json({
+      error: `Duplikat — ten sam plik już istnieje jako "${existing.nazwaWyswietlana}"`,
+      existingId: existing.id,
+    }, { status: 409 });
+  }
+
   const { error: uploadError } = await supabase.storage
     .from("fdk-attachments")
     .upload(storagePath, arrayBuffer, {
@@ -80,6 +102,7 @@ export async function POST(request: NextRequest) {
       typPliku,
       storagePath,
       rozmiarBytes: file.size,
+      contentHash,
     },
   });
 

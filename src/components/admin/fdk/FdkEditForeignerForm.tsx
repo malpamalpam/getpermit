@@ -16,6 +16,9 @@ interface ForeignerData {
   nrPaszportu: string | null;
   paszportWaznyOd: Date | null;
   paszportWaznyDo: Date | null;
+  nrKartyPobytu: string | null;
+  nrDokumentuPodrozy: string | null;
+  dokumentPodrozyDo: Date | null;
   adresPl: string | null;
   telefon: string | null;
   email: string | null;
@@ -45,9 +48,12 @@ const FIELDS: { key: EditableKey; label: string; type?: string }[] = [
   { key: "obywatelstwo", label: "Obywatelstwo" },
   { key: "plec", label: "Płeć" },
   { key: "pesel", label: "PESEL" },
-  { key: "nrPaszportu", label: "Nr paszportu" },
+  { key: "nrPaszportu", label: "Nr paszportu / dokumentu tożsamości" },
   { key: "paszportWaznyOd", label: "Paszport ważny od", type: "date" },
   { key: "paszportWaznyDo", label: "Paszport ważny do", type: "date" },
+  { key: "nrDokumentuPodrozy", label: "Nr dokumentu podróży (jeśli brak paszportu)" },
+  { key: "dokumentPodrozyDo", label: "Dokument podróży ważny do", type: "date" },
+  { key: "nrKartyPobytu", label: "Nr karty pobytu (blankiet)" },
   { key: "adresPl", label: "Adres w PL" },
   { key: "telefon", label: "Telefon" },
   { key: "email", label: "Email" },

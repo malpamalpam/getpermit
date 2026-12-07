@@ -258,6 +258,8 @@ export async function GET(
     if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) foreignerUpdateData.dataUrodzenia = dateUTC(parsed.dataUrodzenia)!;
     if (parsed.obywatelstwo && !foreigner.obywatelstwo) foreignerUpdateData.obywatelstwo = parsed.obywatelstwo;
     if (parsed.nrPaszportu && !foreigner.nrPaszportu) foreignerUpdateData.nrPaszportu = parsed.nrPaszportu;
+    if (parsed.nrKartyPobytu && !foreigner.nrKartyPobytu) foreignerUpdateData.nrKartyPobytu = parsed.nrKartyPobytu;
+    if (parsed.nrDokumentuPodrozy && !foreigner.nrDokumentuPodrozy) foreignerUpdateData.nrDokumentuPodrozy = parsed.nrDokumentuPodrozy;
 
     if (Object.keys(foreignerUpdateData).length > 0) {
       await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: foreignerUpdateData });
@@ -559,7 +561,9 @@ export async function GET(
       baseData.podjeciePracy = parsed.rodzajPracy || null;
       baseData.nrDecyzji = null;
     } else {
-      // ZEZWOLENIE, KARTA_POBYTU, BLUE_CARD
+      // ZEZWOLENIE, KARTA_POBYTU, BLUE_CARD, OD_*
+      // Rule: employment base inherits nrDecyzji from the parsed document.
+      // For OD_* (swobodny dostęp) created from the same decision: inherit nrDecyzji.
       baseData.nrDecyzji = parsed.nrDecyzji || null;
       baseData.nrOswiadczenia = null;
       // Pkt 1: sygnatura sprawy (WRP-...) w osobnym polu
@@ -817,6 +821,8 @@ export async function POST(
             if (parsed.dataUrodzenia && !foreigner.dataUrodzenia) updateData.dataUrodzenia = dateUTC(parsed.dataUrodzenia)!;
             if (parsed.obywatelstwo && !foreigner.obywatelstwo) updateData.obywatelstwo = parsed.obywatelstwo;
             if (parsed.nrPaszportu && !foreigner.nrPaszportu) updateData.nrPaszportu = parsed.nrPaszportu;
+            if (parsed.nrKartyPobytu && !foreigner.nrKartyPobytu) updateData.nrKartyPobytu = parsed.nrKartyPobytu;
+            if (parsed.nrDokumentuPodrozy && !foreigner.nrDokumentuPodrozy) updateData.nrDokumentuPodrozy = parsed.nrDokumentuPodrozy;
 
             if (Object.keys(updateData).length > 0) {
               await db.fdkForeigner.update({ where: { id: attachment.foreignerId }, data: updateData });

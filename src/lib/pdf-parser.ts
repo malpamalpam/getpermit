@@ -24,6 +24,10 @@ export interface ParsedDocumentData {
   dataUrodzenia?: string; // YYYY-MM-DD
   obywatelstwo?: string;
   nrPaszportu?: string;
+  /** Nr karty pobytu (blankiet: 2 litery + 7 cyfr, np. RR3962275) */
+  nrKartyPobytu?: string;
+  /** Nr dokumentu podróży (np. GK2013880 — dla uchodźców / osób bez paszportu) */
+  nrDokumentuPodrozy?: string;
   // Dates
   dataOd?: string; // YYYY-MM-DD
   dataDo?: string; // YYYY-MM-DD
@@ -853,17 +857,27 @@ function sanitizeFirma(result: ParsedDocumentData): void {
 }
 
 /**
- * Sanitize passport number: reject residence card numbers (2 letters + 7 digits starting with R)
- * and ID card numbers (3 letters + 6 digits).
+ * Sanitize passport number: move residence card numbers to nrKartyPobytu,
+ * reject Polish ID card numbers.
+ * Also: if nrPaszportu came from "Numer dokumentu podróży" regex, move to nrDokumentuPodrozy.
  */
-function sanitizePassportNumber(result: ParsedDocumentData): void {
+/** @internal Exported for testing. */
+export function sanitizePassportNumber(result: ParsedDocumentData): void {
   if (!result.nrPaszportu) return;
   const nr = result.nrPaszportu.trim();
   // 2 letters + 7 digits starting with R = residence card (RP, RS, RR, RT, RN)
   if (/^(RP|RS|RR|RT|RN)\d{7}$/.test(nr)) {
+    result.nrKartyPobytu = nr;
     result.nrPaszportu = undefined;
+    return;
   }
-  // 3 letters + 6 digits = Polish ID card
+  // 2 letters + 7 digits starting with G = travel document (GK, etc.)
+  if (/^G[A-Z]\d{7}$/.test(nr)) {
+    result.nrDokumentuPodrozy = nr;
+    result.nrPaszportu = undefined;
+    return;
+  }
+  // 3 letters + 6 digits = Polish ID card — not a foreign document
   if (/^[A-Z]{3}\d{6}$/.test(nr)) {
     result.nrPaszportu = undefined;
   }
