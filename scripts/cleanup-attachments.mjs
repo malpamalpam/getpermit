@@ -59,19 +59,41 @@ async function main() {
     const categoryFixes = [];
     const hashMap = new Map();
 
+    // Also track by size for duplicate detection when hash unavailable
+    const sizeMap = new Map();
+
     for (const a of f.attachments) {
+      // Skip already archived
+      if (a.folder === "archiwum") continue;
+
       // Check drafts
-      if (isDraft(a.nazwaPliku)) {
+      if (isDraft(a.nazwaPliku) || isDraft(a.nazwaWyswietlana)) {
         drafts.push(a);
       }
 
-      // Check duplicates by hash
+      // Check duplicates by hash (if available) or by size+extension (fallback)
       if (a.contentHash) {
         const existing = hashMap.get(a.contentHash);
         if (existing) {
           duplicates.push({ original: existing, duplicate: a });
+          continue; // skip further checks for duplicates
         } else {
           hashMap.set(a.contentHash, a);
+        }
+      }
+      // Fallback: same size + same extension = likely duplicate
+      if (a.rozmiarBytes) {
+        const sizeKey = `${a.rozmiarBytes}_${a.typPliku}`;
+        const existing = sizeMap.get(sizeKey);
+        if (existing && existing.id !== a.id) {
+          // Same size+type — check if names are similar (normalized)
+          const normName = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+          if (normName(existing.nazwaPliku) === normName(a.nazwaPliku)) {
+            duplicates.push({ original: existing, duplicate: a });
+            continue;
+          }
+        } else {
+          sizeMap.set(sizeKey, a);
         }
       }
 

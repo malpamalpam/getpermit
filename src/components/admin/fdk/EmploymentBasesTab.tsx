@@ -240,7 +240,18 @@ export function EmploymentBasesTab({ foreignerId, bases, hasActiveResidence, oby
       </div>
 
       {visibleBases.length === 0 && (
-        <p className="py-12 text-center text-primary/40">Brak aktywnych podstaw zatrudnienia</p>
+        <div className="py-12 text-center">
+          <p className="text-primary/40">Brak aktywnych podstaw zatrudnienia</p>
+          {hiddenCount > 0 && !showAll && (
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-dashed border-primary/20 px-4 py-2 text-xs font-medium text-primary/50 hover:border-primary/40 hover:text-primary/70"
+            >
+              Pokaż wszystkie ({bases.length} wygasłych)
+            </button>
+          )}
+        </div>
       )}
 
       {visibleBases.map((b) => {
