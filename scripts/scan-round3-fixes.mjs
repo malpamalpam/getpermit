@@ -21,6 +21,7 @@ import { createHash } from "crypto";
 const prisma = new PrismaClient();
 const CLEAR_KARTA = process.argv.includes("--clear-wrong-karta");
 const FIX_WSPOLPRACA = process.argv.includes("--fix-wspolpraca");
+const FIX_STANOWISKA = process.argv.includes("--fix-stanowiska");
 const COMPUTE_HASHES = process.argv.includes("--compute-hashes");
 
 // --- 1. decyzjaPobytowaDo from wrong source ---
@@ -88,6 +89,12 @@ async function scanStanowiska() {
       if (rule.ending.test(word)) {
         const proposed = word.replace(rule.ending, rule.nominative);
         console.log(`  base #${b.id} (foreigner #${b.foreignerId}): "${word}" → "${proposed}"`);
+        if (FIX_STANOWISKA) {
+          await prisma.fdkEmploymentBase.update({ where: { id: b.id }, data: { stanowisko: proposed } });
+          await prisma.fdkChangeLog.create({
+            data: { foreignerId: b.foreignerId, changedBy: "scan-round3-fixes", field: "stanowisko", oldValue: word, newValue: proposed },
+          });
+        }
         count++;
         break;
       }
@@ -129,7 +136,9 @@ async function scanNamePrefixes() {
 // --- 5. Cooperation agreements in TRC folder ---
 async function scanWspolpraca() {
   console.log("\n=== 5. Cooperation agreements in wrong folder ===");
-  const WSPOLPRACA_PATTERNS = [/wsp[oó][łl]prac/i, /cooperation/i, /umowa\s+.*program/i, /aneks.*wsp/i, /RODO/i];
+  const WSPOLPRACA_PATTERNS = [/umowa\s*wsp[oó][łl]prac/i, /umowa[\s_-]*wspolprac/i, /cooperation\s*agreement/i, /aneks.*wsp[oó][łl]prac/i, /\brodo\b/i, /zako[nń]czenie\s*wsp[oó][łl]prac/i];
+  // Exclude: documents that match but are NOT cooperation agreements
+  const EXCLUDE_PATTERNS = [/decyzja/i, /ochrona\s*(mi[eę]dzynarodow|uzupe[łl]niaj)/i, /paszport/i, /karta\s*pobytu/i, /zezwolenie/i, /o[sś]wiadczenie(?!\s*rodo)/i];
 
   const attachments = await prisma.fdkAttachment.findMany({
     where: { folder: { not: "wspolpraca" } },
@@ -137,14 +146,26 @@ async function scanWspolpraca() {
   });
 
   let count = 0;
+  const skipped = [];
   for (const a of attachments) {
     const name = a.nazwaWyswietlana + " " + a.nazwaPliku;
     if (WSPOLPRACA_PATTERNS.some(p => p.test(name))) {
+      // Check exclusions — don't move decyzje, paszporty etc.
+      if (EXCLUDE_PATTERNS.some(p => p.test(name))) {
+        skipped.push(a);
+        continue;
+      }
       count++;
       console.log(`  #${a.id} (foreigner #${a.foreignerId}): "${a.nazwaWyswietlana}" [${a.folder}] → wspolpraca`);
       if (FIX_WSPOLPRACA) {
         await prisma.fdkAttachment.update({ where: { id: a.id }, data: { folder: "wspolpraca" } });
       }
+    }
+  }
+  if (skipped.length > 0) {
+    console.log(`\n  Skipped (false positives): ${skipped.length}`);
+    for (const a of skipped) {
+      console.log(`    #${a.id}: "${a.nazwaWyswietlana}" [${a.folder}] — excluded`);
     }
   }
   console.log(`  Total to move: ${count}`);
